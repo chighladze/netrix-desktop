@@ -21,6 +21,7 @@ vi.mock("./api", () => ({
 function options(controller = new AbortController()) {
   return {
     hostId: 1,
+    targetKey: "synthetic-host",
     remotePath: "/data",
     entries: [] as { name: string; path: string; entry_type: string }[],
     ask: vi.fn().mockResolvedValue(""),
@@ -124,7 +125,7 @@ describe("SFTP transfers", () => {
     await act(() => result.current.downloadMany([{ ...files[0], name: "a:b.log" }, { ...files[1], name: "a?b.log" }]));
     expect(links).toEqual(["a_b.log", "a_b (2).log"]);
     expect(savePicker).not.toHaveBeenCalled();
-    expect(config.toast).toHaveBeenCalledWith("Downloaded 2 files", "success");
+    expect(config.toast).toHaveBeenCalledExactlyOnceWith("Sent 2 files to the browser", "info");
   });
 
   it("does not start any downloads after the folder chooser is cancelled", async () => {

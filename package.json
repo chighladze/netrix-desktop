@@ -1,6 +1,6 @@
 {
   "name": "netrix",
-  "version": "0.3.0-beta.13",
+  "version": "0.3.0-beta.14",
   "description": "Next-Generation Terminal with SSH and Telnet support",
   "main": "index.js",
   "engines": {
@@ -14,7 +14,7 @@
     "build:windows:installers": "tauri build --no-bundle && pwsh -NoProfile -File scripts/bundle-windows-installers.ps1",
     "check:backend": "cargo check --manifest-path backend-rs/Cargo.toml",
     "test:tauri": "cargo test --locked --manifest-path src-tauri/Cargo.toml",
-    "test:scripts": "node --test scripts/tests/validation.test.mjs scripts/tests/windows-release.test.mjs",
+    "test:scripts": "node --test scripts/tests/validation.test.mjs scripts/tests/windows-release.test.mjs scripts/tests/console-launch.test.mjs",
     "check:tauri": "cargo check --manifest-path src-tauri/Cargo.toml",
     "check:fmt:backend": "cargo fmt --manifest-path backend-rs/Cargo.toml -- --check",
     "check:fmt:tauri": "cargo fmt --manifest-path src-tauri/Cargo.toml -- --check",
@@ -37,7 +37,7 @@
     "prepare:sidecar:debug": "node scripts/prepare-sidecar.mjs debug",
     "hash:installers": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/write-installer-hashes.ps1",
     "format": "npx prettier --write \"**/*.{ts,tsx,js,jsx,json,css,md}\"",
-    "tauri": "tauri"
+    "tauri": "node scripts/tauri.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

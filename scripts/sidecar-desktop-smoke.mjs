@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +20,10 @@ const binary = await verifyBuild(manifest);
 const installed = process.argv.includes("--installed");
 if (installed) assert.equal(path.dirname(binary), path.dirname(manifest.backend), "Installed payload must use its sibling sidecar");
 const powershell = async (code, env = process.env) => (await promisify(execFile)("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", code], { env, windowsHide: true, timeout: 10_000 })).stdout.trim();
-const profileParents = JSON.parse(await powershell("@([Environment]::GetFolderPath('ApplicationData'), [Environment]::GetFolderPath('LocalApplicationData')) | ConvertTo-Json -Compress"));
+assert.ok(!(installed && manifest.redirectedProfile), "Installed lifecycle checks require the default profile paths");
+const profileParents = manifest.redirectedProfile
+  ? [root]
+  : JSON.parse(await powershell("@([Environment]::GetFolderPath('ApplicationData'), [Environment]::GetFolderPath('LocalApplicationData')) | ConvertTo-Json -Compress"));
 const profile = path.join(profileParents[0], manifest.identifier);
 const logFile = path.join(profile, "tauri_main.log");
 const temporary = await mkdtemp(path.join(os.tmpdir(), "netrix-lifecycle-"));
@@ -40,6 +43,7 @@ async function start(backendPath = manifest.backend) {
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort} --remote-debugging-address=127.0.0.1`,
   };
   delete env.NETRIX_DEV;
+  await mkdir(env.WEBVIEW2_USER_DATA_FOLDER);
   const child = spawn(binary, [], { cwd: root, env, stdio: "ignore", windowsHide: true });
   await once(child, "spawn");
   const stopped = once(child, "exit");
@@ -164,8 +168,10 @@ async function auxiliaryWindows(run) {
 }
 
 try {
+  const started = performance.now();
   const locked = await start();
   const lockedBackend = await backend(locked);
+  console.log(`First WebView and sidecar check (including process lookup) took ${Math.round(performance.now() - started)} ms`);
   await cleanExit(locked);
   await assertReleased(lockedBackend);
   assert.match(await readFile(logFile, "utf8"), /Backend exited normally after shutdown request/);

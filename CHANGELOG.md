@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.3.0-beta.14] — candidate
+
+- Restoring a backup blocks stale workspace actions after database replacement. A local preference failure offers a reload without repeating the restore.
+- SFTP downloads show local saving and failures independently of server progress. Retry a failed file by choosing a destination again.
+- Broadcast reports which terminals accepted input and which were skipped. If none accepted it, the draft is kept.
+- New hosts can be saved and opened in one action. Failed temporary SSH and Telnet connections can be edited with credentials left blank. Opening a saved host from Files or a map now updates Recents.
+- Keyword highlighting releases markers when terminal lines are rewritten or rules change.
+- Portable checks hard-link support before initializing a new profile and keeps Tauri directories under Data on restricted Windows accounts. Use a writable local NTFS folder and WebView2 Evergreen.
+- Development builds keep an isolated identity with custom configuration. Windows packaging verifies the release backend and both executables in the finished Portable ZIP.
+- Updated selected Rust dependencies in both lockfiles. No workspace schema migration is required for this update.
+
 ## [0.3.0-beta.13]
 
 - Added a Windows x64 Portable ZIP. It keeps hosts, preferences and the encrypted Vault in the `Data` folder beside `Netrix.exe`. Close Netrix and copy the whole folder to move it to another PC with WebView2. The original master password unlocks the transferred workspace.

@@ -20,6 +20,41 @@ function Get-WindowsPortableName([string] $Tag) {
     "Netrix_$($Tag.Substring(1))_x64-portable.zip"
 }
 
+function Get-VerifiedReleaseBackendHash([string] $RepoRoot, [switch] $Signed) {
+    $Release = Join-Path $RepoRoot 'src-tauri/target/release/netrix_backend.exe'
+    $Staged = Join-Path $RepoRoot 'src-tauri/binaries/netrix_backend-x86_64-pc-windows-msvc.exe'
+    $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Release).Hash
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Staged).Hash -ne $Hash) {
+        throw 'Staged backend differs from the release output. Rebuild the release before packaging.'
+    }
+    # The signed output has a new digest. The signing step checks the original
+    # Cargo bytes first and then synchronizes the verified, signed sidecar.
+    if (!$Signed) {
+        $Built = Join-Path $RepoRoot 'backend-rs/target/x86_64-pc-windows-msvc/release/netrix_backend.exe'
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Built).Hash -ne $Hash) {
+            throw 'Backend does not match the static Cargo release build.'
+        }
+    }
+    return $Hash
+}
+
+function Assert-PortableExecutableHashes([string] $Path, [hashtable] $Expected) {
+    $Archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($Name in @('Netrix.exe', 'netrix_backend.exe')) {
+            $Entries = @($Archive.Entries | Where-Object FullName -ceq $Name)
+            if ($Entries.Count -ne 1) { throw "Expected exactly one $Name in Portable ZIP." }
+            $Stream = $Entries[0].Open()
+            try {
+                $Hash = (Get-FileHash -Algorithm SHA256 -InputStream $Stream).Hash
+                if ($Hash -ne $Expected[$Name]) {
+                    throw "Portable ZIP $Name differs from the verified release executable."
+                }
+            } finally { $Stream.Dispose() }
+        }
+    } finally { $Archive.Dispose() }
+}
+
 function Get-VerifiedReleasePackage([string] $Tag, [string] $ArtifactDirectory, [switch] $RequireVariants, [switch] $RequirePortable) {
     Assert-ReleaseTag $Tag
     $Root = (Resolve-Path -LiteralPath $ArtifactDirectory).Path

@@ -214,6 +214,48 @@ describe("TerminalSessionController", () => {
     controller.dispose();
   });
 
+  it.each(["ssh", "telnet"] as const)("pauses %s retries and replaces credentials even for an unchanged target", async (protocol) => {
+    vi.useFakeTimers();
+    apiMocks.fetchJsonOrThrow.mockRejectedValueOnce(new Error("Connection refused"))
+      .mockResolvedValue({ ticket: "new-ticket" });
+    const target = { name: "Lab", hostname: "lab.invalid", username: "test", port: 2222, connection_type: protocol };
+    const controller = new TerminalSessionController("quick-edit", {
+      host: { ...target, id: -1, password: "previous", private_key: "unused", passphrase: "previous-passphrase" },
+      settings: { autoReconnect: true },
+    });
+    await controller.connect();
+    expect(controller.getSnapshot().errorMessage).toContain("Reconnecting in");
+    expect(controller.beginQuickConnectEdit()).toBe(true);
+    expect(controller.getSnapshot().errorMessage).toBe("Connection refused");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(apiMocks.fetchJsonOrThrow).toHaveBeenCalledOnce();
+    expect(controller.retryQuickConnect({ ...target, password: "replacement" })).toBe(true);
+    controller.configure({ host: { ...target, id: -1 } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(apiMocks.fetchJsonOrThrow).toHaveBeenCalledTimes(2);
+    const sent = JSON.parse(apiMocks.fetchJsonOrThrow.mock.calls[1][1].body);
+    expect(sent).toMatchObject({ type: protocol, password: "replacement" });
+    expect(sent).not.toHaveProperty("key");
+    expect(sent).not.toHaveProperty("passphrase");
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.instances[0].url).toContain("ticket=new-ticket");
+    expect(controller.beginQuickConnectEdit()).toBe(false);
+    controller.dispose();
+  });
+
+  it("refuses to edit saved profiles and quick connections with a session", () => {
+    const saved = new TerminalSessionController("saved", { host, initialStatus: "error" });
+    const active = new TerminalSessionController("existing", {
+      host: { ...quickConnectHost, id: -1 }, initialStatus: "error", initialSessionId: 45,
+    });
+    for (const controller of [saved, active]) {
+      expect(controller.beginQuickConnectEdit()).toBe(false);
+      expect(controller.retryQuickConnect(quickConnectHost)).toBe(false);
+      controller.dispose();
+    }
+    expect(apiMocks.fetchJsonOrThrow).not.toHaveBeenCalled();
+  });
+
   it("does not retain quick-connect credentials when the destination changes", async () => {
     apiMocks.fetchJsonOrThrow.mockResolvedValue({ticket: "test-ticket"});
     const controller = new TerminalSessionController("quick-switch", {host: {...quickConnectHost, id: -1}});

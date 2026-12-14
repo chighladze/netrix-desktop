@@ -1,9 +1,11 @@
-# Netrix
+# Netrix Console
 
 A free, MIT-licensed desktop workspace for SSH, Telnet, Serial and SFTP.
 Keep connections, terminals, files, snippets and network maps on your computer.
 
 [![Netrix demo preview showing side-by-side terminal sessions](https://netrix-console.com/media/terminaltrove/netrix-preview.gif)](https://netrix-console.com/media/terminaltrove/netrix-preview.mp4)
+
+This branch contains the **beta.14 candidate**. The downloads below are the published **beta.13** packages.
 
 **[Download Lightweight for Windows x64 (9.4 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/Netrix_0.3.0-beta.13_x64-lightweight-setup.exe)** · [Offline Full with WebView2 (305.5 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/Netrix_0.3.0-beta.13_x64-offline-full-setup.exe) · [Portable ZIP (10.0 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/Netrix_0.3.0-beta.13_x64-portable.zip)
 
@@ -17,7 +19,7 @@ Keep connections, terminals, files, snippets and network maps on your computer.
 2. Run the installer and open Netrix. Both installers can upgrade an existing installed workspace.
 3. Create a local workspace and keep its master password safe. On **Add your first host**, choose **Import SSH config** to preview OpenSSH aliases and select hosts to save, or choose **New Host** to enter one manually.
 
-Extract **Portable ZIP** to a writable folder on a PC with WebView2 Evergreen installed and open `Netrix.exe`. To move your workspace, close Netrix and copy the entire folder, including `Netrix.portable` and `Data`. Use the same master password on the next PC.
+Extract **Portable ZIP** to a writable local NTFS folder on a PC with WebView2 Evergreen installed and open `Netrix.exe`. To move your workspace, close Netrix and copy the entire folder, including `Netrix.portable` and `Data`. Use the same master password on the next PC.
 
 The Netrix executables and installers are unsigned. The [Windows release](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.13) lists the checksums and test results for all three downloads.
 
@@ -34,8 +36,7 @@ git clone https://github.com/chighladze/netrix-desktop.git
 cd netrix-desktop
 npm ci --engine-strict
 npm ci --engine-strict --prefix frontend
-npm run build:sidecar:debug
-npm run tauri dev
+npm run dev
 ```
 
 Create a local Lightweight installer with `npm run build`, or build both installers
@@ -76,7 +77,7 @@ publish an official release or provide a publisher signature.
 
 ## Version and license
 
-The beta.13 source contains the application code, assets and lockfiles used to build both installers and the Portable ZIP. [Source and release provenance](SOURCE_SNAPSHOT.md).
+This snapshot contains the application code, assets and lockfiles for the unsigned beta.14 candidate. See the [beta.13 tag](https://github.com/chighladze/netrix-desktop/tree/v0.3.0-beta.13) for the matching published source. [Source and release provenance](SOURCE_SNAPSHOT.md).
 
 Netrix is licensed under [MIT](LICENSE). You may use, modify and redistribute it
 under that license, retaining its notice. Third-party dependencies retain their

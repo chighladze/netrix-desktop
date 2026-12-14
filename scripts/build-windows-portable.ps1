@@ -10,7 +10,7 @@ Assert-ReleaseTag $Tag
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $version = $Tag.Substring(1)
 $shell = Get-Item -LiteralPath (Join-Path $root 'src-tauri/target/release/netrix.exe')
-$backend = Get-Item -LiteralPath (Join-Path $root 'src-tauri/binaries/netrix_backend-x86_64-pc-windows-msvc.exe')
+$backend = Get-Item -LiteralPath (Join-Path $root 'src-tauri/target/release/netrix_backend.exe')
 $statuses = @(foreach ($binary in @($shell, $backend)) {
     if ($binary.VersionInfo.ProductVersion -cne $version -or $binary.VersionInfo.ProductName -cne 'Netrix') {
         throw "Wrong Netrix product or version in $($binary.Name)."
@@ -20,6 +20,10 @@ $statuses = @(foreach ($binary in @($shell, $backend)) {
 if ($statuses[0] -ne $statuses[1] -or $statuses[0] -notin @('Valid', 'NotSigned') -or
     ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-' -and $statuses[0] -ne 'Valid')) {
     throw 'Expected matching and release-appropriate signatures on both Portable executables.'
+}
+$expected = @{
+    'Netrix.exe' = (Get-FileHash -Algorithm SHA256 -LiteralPath $shell.FullName).Hash
+    'netrix_backend.exe' = Get-VerifiedReleaseBackendHash -RepoRoot $root -Signed:($statuses[1] -eq 'Valid')
 }
 
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -36,6 +40,7 @@ try {
         [void]$zip.CreateEntry('Netrix.portable')
         [void]$zip.CreateEntry('Data/')
     } finally { $zip.Dispose() }
+    Assert-PortableExecutableHashes -Path $temporary -Expected $expected
     [IO.File]::Move($temporary, $destination)
 } finally {
     if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }

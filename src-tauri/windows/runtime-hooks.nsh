@@ -1,3 +1,8 @@
+!if /FileExists "${NSISDIR}\Plugins\x86-unicode\additional\nsis_tauri_utils.dll"
+  ; Tauri can stage its verified plugin one level below the NSIS search path.
+  !addplugindir /x86-unicode "${NSISDIR}\Plugins\x86-unicode\additional"
+!endif
+
 ; Tauri CLI 2.1 checks only the registry before this hook. Probe with the
 ; same loader as the application, even on /UPDATE and stale pv registrations.
 ; Both installers use this hook and install into the same application directory.

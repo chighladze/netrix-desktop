@@ -25,19 +25,18 @@ git clone https://github.com/chighladze/netrix-desktop.git
 cd netrix-desktop
 npm ci --engine-strict
 npm ci --engine-strict --prefix frontend
-npm run build:sidecar:debug
-npm run tauri dev
+npm run dev
 ```
 
-`build:sidecar:debug` compiles the Rust backend and stages its platform-specific
-binary for Tauri. `tauri dev` starts the Vite frontend and the native app. Running
+`npm run dev` builds and stages the debug backend, selects `com.netrix.dev`
+and starts the Vite frontend and Tauri shell. Running
 the frontend alone does not provide desktop IPC or a backend workspace.
 
 To reproduce a released version, check out its public tag before installing dependencies.
 For beta.13, use `git switch --detach v0.3.0-beta.13`.
 
-Use a disposable development workspace. An unmodified development build uses the
-same application identifier as official Netrix. See [CUSTOMIZATION.md](CUSTOMIZATION.md)
+A release build keeps the installed identifier `com.netrix.app`. Test an
+installer on a disposable Windows account. See [CUSTOMIZATION.md](CUSTOMIZATION.md)
 before testing a fork against valuable data.
 
 ## Build the Windows installers
@@ -57,12 +56,12 @@ includes the runtime for disconnected PCs. Use `npm run build` to build just Lig
 After building the installers, package their release binaries with this command.
 
 ```powershell
-./scripts/build-windows-portable.ps1 -Tag v0.3.0-beta.13 -OutputDirectory release-artifacts
+./scripts/build-windows-portable.ps1 -Tag v0.3.0-beta.14 -OutputDirectory release-artifacts
 ```
 
 To build only Portable, first run `npm run tauri -- build --no-bundle` to build
-the release binaries. Extract the ZIP into a writable folder on a Windows x64 PC
-with WebView2 Evergreen. Launch `Netrix.exe` there. To move the workspace, close
+the release binaries. Extract the ZIP into a writable local NTFS folder on a
+Windows x64 PC with WebView2 Evergreen. A new workspace needs hard links. Launch `Netrix.exe` there. To move the workspace, close
 Netrix and copy the whole folder, including `Data` and `Netrix.portable`. Unlock
 it on the other PC with the original master password.
 
@@ -85,8 +84,8 @@ installer. Keep the original workspace and an encrypted backup intact.
 
 Record the exact EXE's SHA-256 with `Get-FileHash -Algorithm SHA256`. Install into a
 disposable Windows profile, open and unlock Netrix, save a test host, and confirm
-that it survives a restart. For a beta.13 upgrade, create a host and Vault item in
-beta.12, close the app, install Lightweight and reopen the same workspace and
+that it survives a restart. For a beta.14 upgrade, create a host and Vault item in
+beta.13, close the app, install Lightweight and reopen the same workspace and
 Vault with the original password.
 
 The [sidecar lifecycle checks](TESTING.md#sidecar-lifecycle) cover immediate restart
@@ -106,7 +105,7 @@ repository's Actions permissions.
 
 ## Troubleshooting
 
-- Missing sidecar: run `npm run build:sidecar:debug` before `npm run tauri dev`.
+- If the debug backend is missing, run `npm run dev` to rebuild and stage it.
 - Missing compiler/SDK: install the Windows C++ workload and reopen PowerShell.
 - Missing WebView2: install the official Microsoft Evergreen x64 runtime.
 - Keep Windows protection enabled. Report its precise blocking message.

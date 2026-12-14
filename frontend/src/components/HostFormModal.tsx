@@ -29,6 +29,7 @@ import "../features/hosts/hostForm.css";
 import type {
   ConnectionType,
   HostMutation,
+  QuickConnectDescriptor,
   QuickConnectRequest,
   SavedHostDto,
 } from "../types/host";
@@ -37,11 +38,13 @@ interface HostFormModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: () => void;
+  onSaveAndConnect?: (host: SavedHostDto) => void;
   onQuickConnect?: (host: QuickConnectRequest) => void;
   hostToEdit?: SavedHostDto | null;
   apiBase: string;
   intent?: "save" | "quick";
   initialGroup?: string;
+  initialConnection?: Pick<QuickConnectDescriptor, "hostname" | "port" | "username" | "connection_type">;
 }
 
 type HostMutationTarget =
@@ -49,6 +52,7 @@ type HostMutationTarget =
   | { operation: "update"; hostId: number };
 
 interface HostSubmission {
+  action: "save" | "save-and-connect";
   payload: HostMutation;
   initialHost?: SavedHostDto;
   target: HostMutationTarget;
@@ -123,11 +127,13 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  onSaveAndConnect,
   onQuickConnect,
   hostToEdit,
   apiBase,
   intent = "save",
   initialGroup = "Default",
+  initialConnection,
 }) => {
   const {
     hosts,
@@ -196,7 +202,8 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
   const activeFormContextRef = useRef<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState<HostSubmission["action"] | null>(null);
+  const loading = saving !== null;
   const [terminalTheme, setTerminalTheme] = useState(settings.terminal.theme);
   const [terminalBackground, setTerminalBackground] = useState("");
   const [terminalForeground, setTerminalForeground] = useState("");
@@ -207,8 +214,9 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
   );
 
   const mutationTarget = getMutationTarget(hostToEdit);
-  const formContextKey = getMutationContextKey(mutationTarget);
+  const formContextKey = `${intent}:${getMutationContextKey(mutationTarget)}`;
   activeFormContextRef.current = isOpen ? formContextKey : null;
+  const { hostname: initialHostname, username: initialUsername, port: initialPort, connection_type: initialType } = initialConnection ?? {};
 
   // Extract unique groups from existing hosts and explicitly defined empty groups
   const existingGroups = Array.from(
@@ -271,7 +279,7 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
     setPasswordLength(20);
     setIncludeSymbols(true);
     setError(null);
-    setLoading(false);
+    setSaving(null);
     clearCredentialState();
     const remembered = useAppStore.getState().settings.terminal.newHostAppearance;
     setTerminalTheme(remembered?.terminal_theme || settings.terminal.theme);
@@ -330,8 +338,15 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
       setTerminalFontSize(
         hostToEdit.terminal_font_size || settings.terminal.fontSize,
       );
+    } else if (intent === "quick" && (initialType === "ssh" || initialType === "telnet")) {
+      // A retry can restore the endpoint, never a previous draft's credentials.
+      setConnectionType(initialType);
+      setHostname(initialHostname ?? "");
+      setUsername(initialUsername ?? "");
+      if (initialPort !== undefined) networkPorts.current[initialType] = initialPort;
+      setPort(networkPorts.current[initialType]);
     }
-  }, [hostToEdit, isOpen, resetForm]);
+  }, [hostToEdit, isOpen, resetForm, intent, initialType, initialHostname, initialUsername, initialPort]);
 
   useEffect(() => { setAppearanceNotice(""); }, [terminalTheme, terminalFontSize, terminalBackground, terminalForeground, terminalAppearance]);
 
@@ -473,17 +488,46 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
     return saved;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const queueForUnlock = (submission: HostSubmission) => {
+    pendingSubmissionRef.current = { ...submission, requestId: ++pendingRequestIdRef.current };
+    setVaultPrompt(true);
+  };
+
+  const saveSubmission = async (submission: HostSubmission, afterUnlock = false) => {
+    setSaving(submission.action);
+    let saved: SavedHostDto;
+    try {
+      saved = await sendSubmission(submission);
+    } catch (err: unknown) {
+      if (activeFormContextRef.current === submission.contextKey) {
+        if (!afterUnlock && err instanceof ApiError && err.status === 401 && err.message.includes("Vault must be unlocked")) {
+          queueForUnlock(submission);
+        }
+        setError(getErrorMessage(err, "Failed to save host"));
+      }
+      return;
+    } finally {
+      if (activeFormContextRef.current === submission.contextKey) setSaving(null);
+    }
+
+    onSave();
+    if (activeFormContextRef.current !== submission.contextKey) return;
+    handleClose();
+    // Connect with the persisted host ID and server-normalized fields only.
+    if (submission.action === "save-and-connect" && submission.target.operation === "create") {
+      onSaveAndConnect?.(saved);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent, action: HostSubmission["action"] = "save") => {
     e.preventDefault();
     if (loading || vaultUnlocking || vaultPrompt || keyReading || !validateForm(true)) return;
     // A fresh submit always supersedes any earlier vault-gated operation.
     clearPendingVaultState();
     setError(null);
-    setLoading(true);
 
     if (!apiBase) {
       setError("API not ready. Please wait...");
-      setLoading(false);
       return;
     }
 
@@ -534,6 +578,7 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
     if (hasExistingCredential && protocolChanged && !payload.password && !payload.private_key) payload.clear_credentials = true;
 
     const submission: HostSubmission = {
+      action,
       payload,
       initialHost: hostToEdit ? { ...hostToEdit, terminal_theme: hostToEdit.terminal_theme || settings.terminal.theme, terminal_font_size: hostToEdit.terminal_font_size || settings.terminal.fontSize } : undefined,
       target: mutationTarget,
@@ -543,43 +588,15 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
 
     if (wantsCredentialStorage && !isVaultUnlocked) {
       if (!vaultStatusLoaded) {
-        setLoading(false);
         setError("Vault status is unavailable. Wait a moment and try saving again.");
         return;
       }
 
-      const requestId = ++pendingRequestIdRef.current;
-      pendingSubmissionRef.current = { ...submission, requestId };
-      setVaultPrompt(true);
-      setLoading(false);
+      queueForUnlock(submission);
       return;
     }
 
-    try {
-      await sendSubmission(submission);
-
-      onSave();
-      if (activeFormContextRef.current === submission.contextKey) {
-        handleClose();
-      }
-    } catch (err: unknown) {
-      if (activeFormContextRef.current === submission.contextKey) {
-        if (
-          err instanceof ApiError
-          && err.status === 401
-          && err.message.includes("Vault must be unlocked")
-        ) {
-          const requestId = ++pendingRequestIdRef.current;
-          pendingSubmissionRef.current = { ...submission, requestId };
-          setVaultPrompt(true);
-        }
-        setError(getErrorMessage(err, "Failed to save host"));
-      }
-    } finally {
-      if (activeFormContextRef.current === submission.contextKey) {
-        setLoading(false);
-      }
-    }
+    await saveSubmission(submission);
   };
 
   const submitPendingSubmission = async (requestId: number) => {
@@ -596,24 +613,7 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
     pendingSubmissionRef.current = null;
     setVaultPrompt(false);
     setVaultPassword("");
-    setLoading(true);
-
-    try {
-      await sendSubmission(pending);
-
-      onSave();
-      if (activeFormContextRef.current === pending.contextKey) {
-        handleClose();
-      }
-    } catch (err: unknown) {
-      if (activeFormContextRef.current === pending.contextKey) {
-        setError(getErrorMessage(err, "Failed to save host"));
-      }
-    } finally {
-      if (activeFormContextRef.current === pending.contextKey) {
-        setLoading(false);
-      }
-    }
+    await saveSubmission(pending, true);
   };
 
   const handleVaultUnlock = async () => {
@@ -743,6 +743,9 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
   const busy = loading || vaultUnlocking;
   const canQuickConnect = Boolean(onQuickConnect && !hostToEdit);
   const quickIsPrimary = intent === "quick" && canQuickConnect;
+  const protocolOptions = intent === "quick" && initialConnection && !hostToEdit
+    ? CONNECTION_TYPES.filter(({ value }) => value === "ssh" || value === "telnet")
+    : CONNECTION_TYPES;
   const theme = getTerminalTheme(terminalTheme);
   const previewColors = getThemeColors(terminalTheme, {
     terminal_background: terminalBackground,
@@ -793,7 +796,18 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
       disabled={busy || vaultPrompt || keyReading}
       className={`host-form-button ${!quickIsPrimary ? "host-form-button-primary" : ""}`}
     >
-      {loading ? "Saving…" : hostToEdit ? "Save changes" : "Save host"}
+      {saving === "save" ? "Saving…" : hostToEdit ? "Save changes" : "Save host"}
+    </button>
+  );
+  const saveAndConnectButton = intent === "save" && !hostToEdit && onSaveAndConnect && (
+    <button
+      type="button"
+      name="save-and-connect"
+      onClick={(event) => void handleSubmit(event, "save-and-connect")}
+      disabled={busy || vaultPrompt || keyReading}
+      className="host-form-button"
+    >
+      {saving === "save-and-connect" ? "Saving…" : "Save and connect"}
     </button>
   );
 
@@ -820,7 +834,7 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
             <fieldset className="host-form-protocols" disabled={busy || vaultPrompt}>
               <legend className="host-form-sr-only">Connection type</legend>
               <div className="host-form-protocol-options">
-                {CONNECTION_TYPES.map((type) => (
+                {protocolOptions.map((type) => (
                   <label key={type.value}>
                     <input type="radio" name="connectionType" value={type.value} checked={connectionType === type.value}
                       onChange={() => handleConnectionTypeChange(type.value)} />
@@ -1138,7 +1152,7 @@ const HostFormModal: React.FC<HostFormModalProps> = ({
               ) : (
               <div className="host-form-footer-actions">
                 <button type="button" onClick={requestClose} disabled={busy} className="host-form-button host-form-cancel">Cancel</button>
-                <div>{quickIsPrimary ? <>{saveButton}{connectButton}</> : <>{connectButton}{saveButton}</>}</div>
+                <div>{quickIsPrimary ? <>{saveButton}{connectButton}</> : <>{connectButton}{saveAndConnectButton}{saveButton}</>}</div>
               </div>
               )}
             </footer>

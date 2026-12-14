@@ -56,6 +56,7 @@ export async function transferTerminalWindow(options: {
   discard?: () => Promise<void>;
 }): Promise<void> {
   const state = useAppStore.getState();
+  if (state.workspaceRestore) throw new Error("Wait for workspace restore to finish before moving a terminal.");
   const tabs = options.workspace?.tabs ?? [{ id: options.tabId, host: options.host }];
   const focusedIndex = tabs.findIndex((tab) => tab.id === options.tabId);
   if (!tabs.length || tabs.length > 4 || new Set(tabs.map((tab) => tab.id)).size !== tabs.length || focusedIndex < 0) {

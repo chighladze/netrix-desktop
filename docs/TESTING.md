@@ -10,6 +10,16 @@ On a Windows x64 PC with Node 24 and WebView2, run the following against a relea
 
 Copy the ZIP and evidence folder to a second Windows machine with WebView2. Run the same command with `-Phase reopen -DriveLetter R` under a different Windows account. The checks open the desktop application and verify the release hash, transferred files, saved SSH host, terminal font and Vault item. The original workspace password must work and an incorrect password must be rejected. Both phases use disposable test data.
 
+## Portable backup recovery
+
+Extract a verified Portable ZIP into a new folder on local NTFS with WebView2.
+Run `node scripts/portable-restore-smoke.mjs "C:\absolute\path\to\extraction"`
+on Windows. The script requires an empty Data directory and the Portable marker.
+It creates a synthetic workspace and an encrypted backup in memory, simulates
+one failed local preference write after commit, tests the reload button, then
+repeats a normal restore. It checks the restored hosts in the API, host list
+and credential assignment form. The extraction remains disposable.
+
 ## Sidecar lifecycle
 
 ```powershell
@@ -31,6 +41,10 @@ covers early main-window close, confirmation and detached-window close.
 ```powershell
 npm run test:e2e:desktop:build -- --lifecycle
 ```
+
+If the test account cannot initialize AppData, add `--local-profile` to run
+with a disposable profile under the test build directory. Check the default
+profile separately before distributing a build.
 
 This Windows test requires an interactive desktop, WebView2, loopback access
 and PowerShell 7. It launches a hash-verified `com.netrix.e2e.*` build with its

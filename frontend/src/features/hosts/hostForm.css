@@ -26,7 +26,7 @@
 .host-form-section h3, .host-form-section-label { margin: 0; font-size: 12px; font-weight: 600; color: #c5d3e3; }
 .host-form-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .host-form-protocols { flex-shrink: 0; min-width: 0; margin: 0; padding: 12px 20px 10px; border: 0; border-bottom: 1px solid #223040; background: #0e1721; }
-.host-form-protocol-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border: 1px solid #263444; border-radius: var(--radius-card); background: #0b131e; }
+.host-form-protocol-options { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; padding: 3px; border: 1px solid #263444; border-radius: var(--radius-card); background: #0b131e; }
 .host-form-protocol-options label, .host-form-auth-options label { position: relative; min-width: 0; cursor: pointer; }
 .host-form-protocol-options input, .host-form-auth-options input, .host-form-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .host-form-protocol-options span { display: flex; align-items: center; justify-content: center; gap: 7px; height: 32px; border: 1px solid transparent; border-radius: var(--radius-control); color: #9aadc2; font-size: 12px; font-weight: 500; transition: background .15s, color .15s, border-color .15s; }
@@ -128,6 +128,7 @@
 .host-form-footer { flex-shrink: 0; padding: 10px 20px; border-top: 1px solid #273547; background: #111c28; }
 .host-form-footer-actions, .host-form-footer-actions > div { display: flex; align-items: center; gap: 8px; }
 .host-form-footer-actions { justify-content: space-between; }
+.host-form-footer-actions > div { flex-wrap: wrap; justify-content: flex-end; }
 .host-form-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 14px; border: 1px solid #33465c; border-radius: var(--radius-control); background: #172536; color: #c8dbf0; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background .15s, border-color .15s; }
 .host-form-button:hover:not(:disabled) { background: #21354c; border-color: #516e8f; }
 .host-form-button-primary { background: #a3caf5; color: #091a2c; border-color: #a3caf5; font-weight: 600; }
@@ -164,7 +165,7 @@
 }
 @media (max-width: 380px) {
   .host-form-footer-actions { flex-wrap: wrap; }
-  .host-form-footer-actions > div { flex: 1; justify-content: flex-end; }
+  .host-form-footer-actions > div { flex: 1; }
 }
 @media (max-height: 640px) {
   .host-form-header { padding-top: 8px; padding-bottom: 8px; }

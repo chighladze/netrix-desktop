@@ -552,6 +552,7 @@ const HostDashboard: React.FC<HostDashboardProps> = ({ onConnect, onOpenFiles, o
         onSave={() => {
           addToast("Host saved successfully", "success");
         }}
+        onSaveAndConnect={handleConnect}
         onQuickConnect={(tempHost) => {
           const quickHost: QuickConnectHost = { ...tempHost, id: -1 };
           setSelectedHost(quickHost);

@@ -34,7 +34,7 @@ Netrix is a local-first desktop terminal client for network professionals. It ma
 
 ## Hidden Dependencies
 
-- Tauri dev requires the debug backend binary at `backend-rs/target/debug/netrix_backend.exe` on Windows. Build it with `cargo build --manifest-path backend-rs/Cargo.toml` before `npm run tauri dev`.
+- `npm run dev` prepares the debug backend binary at `backend-rs/target/debug/netrix_backend.exe` on Windows and starts the shell with the development identifier `com.netrix.dev`.
 - Production packaging runs the frontend build and `scripts/build-sidecar.mjs` from `src-tauri/tauri.conf.json`. Windows MSVC release sidecars use static CRT and `backend-rs/target/<triple>/release`, then `scripts/prepare-sidecar.mjs release` stages them. The NSIS runtime hook probes WebView2 before copying app files; details and validation are in `docs/WINDOWS_RELEASES.md`.
 - Packaged runtime app data lives under Tauri's identifier-based `%APPDATA%/com.netrix.app` directory. On first upgraded launch, Tauri moves non-conflicting entries from the legacy `%APPDATA%/Netrix` directory without overwriting existing destination files. `NETRIX_DEV` still selects a `data` directory next to a directly launched backend executable.
 - The backend token is not passed on the command line. Tauri writes it to sidecar stdin.

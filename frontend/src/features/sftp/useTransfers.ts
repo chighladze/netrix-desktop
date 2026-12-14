@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { authenticatedFetch, getApiBase, getApiErrorMessage } from "../../api";
 import { cancelTransfer, createTransfer, requireCompletedTransfer } from "./api";
 import { withSftpSaveAccess } from "./saveAccess";
@@ -9,6 +9,17 @@ interface Entry {
   path: string;
   entry_type: string;
   size?: number | null;
+}
+
+// Match the sidecar's bounded transfer history. Never retain a local handle or file contents.
+const MAX_SAVE_HISTORY = 128;
+export interface LocalSave {
+  hostId: number;
+  targetKey: string;
+  entry: Entry;
+  status: "saving" | "sending" | "sent" | "failed" | "cancelled" | "incomplete";
+  error?: string;
+  retryable?: boolean;
 }
 interface WritableFile {
   write(data: Uint8Array): Promise<void>;
@@ -26,6 +37,7 @@ interface SaveDirectory {
 }
 interface Options {
   hostId: number | undefined;
+  targetKey: string;
   remotePath: string;
   entries: Entry[];
   ask: (options: FileDialogOptions) => Promise<string | null>;
@@ -51,8 +63,20 @@ function linkCancellation(id: string, signal: AbortSignal) {
 }
 
 export function useTransfers(options: Options) {
-  const { hostId, remotePath, entries, ask, track, release, busy, toast, reload } = options;
+  const { hostId, targetKey, remotePath, entries, ask, track, release, busy, toast, reload } = options;
   const downloading = useRef(false);
+  const [localSaves, setLocalSaves] = useState<ReadonlyMap<string, LocalSave>>(() => new Map());
+  const recordSave = useCallback((id: string, save: LocalSave | null, retryOf?: string) => {
+    setLocalSaves((previous) => {
+      const next = new Map(previous);
+      const original = retryOf && next.get(retryOf);
+      if (retryOf && original) next.set(retryOf, { ...original, retryable: false });
+      if (save) next.set(id, save);
+      else next.delete(id);
+      if (next.size > MAX_SAVE_HISTORY) next.delete(next.keys().next().value!);
+      return next;
+    });
+  }, []);
 
   const uploadFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -129,7 +153,7 @@ export function useTransfers(options: Options) {
   );
 
   const downloadMany = useCallback(
-    async (items: Entry[]) => {
+    async (items: Entry[], retryOf?: string) => {
       const selected = [...new Map(items.map((entry) => [entry.path, entry])).values()];
       if (hostId === undefined || !selected.length || downloading.current) return;
       if (selected.some((entry) => entry.entry_type === "directory")) {
@@ -139,13 +163,17 @@ export function useTransfers(options: Options) {
       const controller = track(hostId);
       busy("download");
       let completed = 0;
+      let sentToBrowser = false;
       try {
         const save = window as unknown as SaveWindow;
         const pickFolder = save.showDirectoryPicker?.bind(window);
         const pickFile = save.showSaveFilePicker?.bind(window);
+        if (retryOf && !pickFile && !pickFolder) {
+          throw new Error("Choose a new save location to retry. The file picker is unavailable.");
+        }
         // Open the picker from the initial click. Repeated save pickers would
         // lose browser user activation after the first asynchronous transfer.
-        const directory = selected.length > 1 && pickFolder
+        const directory = (selected.length > 1 || (retryOf && !pickFile)) && pickFolder
           ? await withSftpSaveAccess(() => pickFolder({ mode: "readwrite" }), {
               ask, download: { files: selected, destination: "folder" }, signal: controller.signal,
             })
@@ -162,6 +190,7 @@ export function useTransfers(options: Options) {
           usedNames.add(filename.toLocaleLowerCase());
           let writable: WritableFile | null = null;
           let jobId: string | null = null;
+          let writing = false;
           let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
           let unlink = () => {};
           try {
@@ -185,6 +214,7 @@ export function useTransfers(options: Options) {
             if (controller.signal.aborted) throw aborted();
             const job = await createTransfer(hostId, "download", entry.path, controller.signal);
             jobId = job.id;
+            recordSave(job.id, { hostId, targetKey, entry, status: writable ? "saving" : "sending" }, retryOf);
             unlink = linkCancellation(job.id, controller.signal);
             if (controller.signal.aborted) throw aborted();
             const response = await authenticatedFetch(
@@ -199,44 +229,71 @@ export function useTransfers(options: Options) {
                 if (controller.signal.aborted) throw aborted();
                 const { done, value } = await reader.read();
                 if (done) break;
+                writing = true;
                 await writable.write(value);
+                writing = false;
               }
             } else blob = await response.blob();
             const finished = await requireCompletedTransfer(job.id);
             if (controller.signal.aborted) throw aborted();
             if (writable) {
+              writing = true;
               if (blob) await writable.write(new Uint8Array(await blob.arrayBuffer()));
+              if (controller.signal.aborted) throw aborted();
               await writable.close();
+              writing = false;
+              recordSave(job.id, null);
             } else if (blob) {
               const url = URL.createObjectURL(blob);
               const anchor = document.createElement("a");
               anchor.href = url; anchor.download = filename;
-              document.body.appendChild(anchor); anchor.click(); anchor.remove();
-              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+              document.body.appendChild(anchor);
+              try { anchor.click(); } finally {
+                anchor.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }
+              sentToBrowser = true;
+              recordSave(job.id, { hostId, targetKey, entry, status: "sent" });
             }
             completed += 1;
             if (finished?.warning) toast(`${filename}: ${finished.warning}`, "info");
           } catch (error) {
+            if (jobId) {
+              const cancelled = controller.signal.aborted;
+              recordSave(jobId, {
+                hostId, targetKey, entry, status: cancelled ? "cancelled" : writing ? "failed" : "incomplete",
+                error: cancelled ? undefined : error instanceof Error ? error.message : "Download failed",
+                retryable: writing && !cancelled,
+              });
+            }
             await reader?.cancel().catch(() => {});
             await writable?.abort().catch(() => {});
             if (jobId) await cancelTransfer(jobId).catch(() => {});
             throw error;
           } finally { reader?.releaseLock(); unlink(); }
         }
-        toast(selected.length === 1 ? `Downloaded ${selected[0].name}` : `Downloaded ${completed} files`, "success");
+        const description = selected.length === 1 ? selected[0].name : `${completed} files`;
+        if (sentToBrowser) toast(`Sent ${description} to the browser`, "info");
+        else toast(`Downloaded ${description}`, "success");
       } catch (error) {
+        const partial = `${completed} of ${selected.length} files ${sentToBrowser ? "sent to the browser" : "downloaded"}.`;
         if (!(error instanceof DOMException && error.name === "AbortError")) {
-          toast(`${completed ? `${completed} of ${selected.length} files downloaded. ` : ""}${error instanceof Error ? error.message : "Download failed"}`, "error");
-        } else if (completed && !controller.signal.aborted) toast(`${completed} of ${selected.length} files downloaded; remaining downloads cancelled`, "info");
+          toast(`${completed ? partial + " " : ""}${error instanceof Error ? error.message : "Download failed"}`, "error");
+        } else if (completed && !controller.signal.aborted) toast(`${partial} Remaining downloads cancelled.`, "info");
       } finally {
         release(hostId, controller);
         busy(null);
         downloading.current = false;
       }
     },
-    [hostId, ask, track, release, busy, toast],
+    [hostId, targetKey, ask, track, release, busy, toast, recordSave],
   );
   const download = useCallback((entry: Entry | null) => downloadMany(entry ? [entry] : []), [downloadMany]);
+  const retryDownload = useCallback(async (id: string) => {
+    const save = localSaves.get(id);
+    if (!save?.retryable || save.hostId !== hostId || save.targetKey !== targetKey) return;
+    await downloadMany([save.entry], id);
+  }, [localSaves, hostId, targetKey, downloadMany]);
 
-  return { uploadFiles, download, downloadMany };
+  return { uploadFiles, download, downloadMany, localSaves, retryDownload };
 }

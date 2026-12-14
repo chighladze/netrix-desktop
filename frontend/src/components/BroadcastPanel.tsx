@@ -64,24 +64,39 @@ const BroadcastPanel: React.FC = () => {
   }, [allSelected, connectedTabs, setBroadcastTargets]);
 
   const sendCommand = useCallback(() => {
-    if (!command.trim()) return;
+    if (!command.trim() || broadcastTargets.size === 0) return;
     const payload = command + "\n";
     let sent = 0;
+    const skippedNames: string[] = [];
     for (const tabId of broadcastTargets) {
       const ws = terminalSockets[tabId];
-      if (ws?.readyState === WebSocket.OPEN) {
-        sendTerminalInput(ws, payload);
-        sent++;
+      try {
+        if (ws?.readyState === WebSocket.OPEN && sendTerminalInput(ws, payload)) {
+          sent++;
+          continue;
+        }
+      } catch {
+        // A socket may close during a send. Continue with the remaining targets.
+      }
+      if (skippedNames.length < 3) {
+        const name = terminalTabs.find((tab) => tab.id === tabId)?.host.name;
+        const label = Array.from(name?.trim().replace(/\s+/g, " ") || "Unavailable terminal");
+        skippedNames.push(label.length > 32 ? label.slice(0, 31).join("") + "…" : label.join(""));
       }
     }
-    if (sent > 0) {
-      addToast(`Sent to ${sent} terminal${sent > 1 ? "s" : ""}`, "success");
-      setCommand("");
+    const skipped = broadcastTargets.size - sent;
+    const more = skipped - skippedNames.length;
+    const summary = `Skipped ${skipped} (${skippedNames.join(", ")}${more ? ` and ${more} more` : ""}).`;
+    if (sent === 0) {
+      addToast(`Nothing sent. ${summary} Check connections and try again.`, "error");
       inputRef.current?.focus();
-    } else {
-      addToast("No connected targets", "error");
+      return;
     }
-  }, [command, broadcastTargets, terminalSockets, addToast]);
+    const message = `Sent to ${sent} terminal${sent === 1 ? "" : "s"}`;
+    addToast(skipped ? `${message}. ${summary}` : message, skipped ? "info" : "success");
+    setCommand("");
+    inputRef.current?.focus();
+  }, [command, broadcastTargets, terminalSockets, terminalTabs, addToast]);
 
   if (!broadcastMode) return null;
 
@@ -177,6 +192,7 @@ const BroadcastPanel: React.FC = () => {
             />
           </div>
           <button
+            aria-label="Send broadcast"
             onClick={sendCommand}
             disabled={!command.trim() || broadcastTargets.size === 0}
             className="px-3 rounded-lg bg-primary/[0.15] backdrop-blur-md border border-primary/[0.3] text-primary hover:bg-primary/[0.25] hover:border-primary/[0.5] disabled:opacity-30 transition-all duration-200 active:scale-95 flex items-center gap-1.5"

@@ -409,6 +409,7 @@ const SftpBrowser: React.FC = () => {
     setSftpBrowserState,
     fetchSftpCapability,
     probeSftpCapability,
+    addRecentConnection,
     addTerminalTab,
     setActiveView,
     addToast,
@@ -427,6 +428,7 @@ const SftpBrowser: React.FC = () => {
       setSftpBrowserState: state.setSftpBrowserState,
       fetchSftpCapability: state.fetchSftpCapability,
       probeSftpCapability: state.probeSftpCapability,
+      addRecentConnection: state.addRecentConnection,
       addTerminalTab: state.addTerminalTab,
       setActiveView: state.setActiveView,
       addToast: state.addToast,
@@ -658,8 +660,8 @@ const SftpBrowser: React.FC = () => {
     };
   }, [fetchFileResponse]);
 
-  const { uploadFiles: handleUploadFiles, download: downloadFile, downloadMany } = useTransfers({
-    hostId: activeHost?.id, remotePath: directory?.path || currentPath, entries, ask,
+  const { uploadFiles: handleUploadFiles, download: downloadFile, downloadMany, localSaves, retryDownload } = useTransfers({
+    hostId: activeHost?.id, targetKey, remotePath: directory?.path || currentPath, entries, ask,
     track: trackAbortController, release: releaseAbortController,
     busy: setCurrentFileAction, toast: addToast, reload: loadDirectory,
   });
@@ -750,6 +752,7 @@ const SftpBrowser: React.FC = () => {
 
   const handleTerminal = () => {
     if (!activeHost) return;
+    void addRecentConnection(activeHost);
     addTerminalTab(activeHost);
     setActiveView("terminal");
   };
@@ -892,7 +895,11 @@ const SftpBrowser: React.FC = () => {
             emptyAction={<button className="files-button mt-3" disabled={actionsDisabled} onClick={() => uploadInputRef.current?.click()}><LuCloudUpload size={14} />Upload files</button>} />
         </main>
       </div>
-      <TransferPanel key={activeHost.id} hostId={activeHost.id} />
+      <TransferPanel key={activeHost.id} hostId={activeHost.id} targetKey={targetKey}
+        localSaves={localSaves} retryDisabled={actionsDisabled}
+        onRetryDownload={(id) => {
+          if (!actionsDisabled && isCurrentView()) void retryDownload(id);
+        }} />
 
       <Dialog open={showDetails && Boolean(selectedEntry)} onClose={() => setShowDetails(false)} className="relative z-50">
         <div className="fixed inset-0 bg-black/50" aria-hidden="true" />

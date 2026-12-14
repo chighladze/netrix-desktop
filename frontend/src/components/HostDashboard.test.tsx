@@ -24,6 +24,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Hosts workspace", () => {
+  it("selects and connects the saved record after creating a host", async () => {
+    const saved = host(52, { hostname: "canonical.test", credential_id: 5 });
+    const createHost = vi.fn(async () => saved);
+    useAppStore.setState({ createHost, refreshStoredVaultPasswordState: async () => undefined });
+    const onConnect = vi.fn();
+    render(<HostDashboard onConnect={onConnect} />);
+    fireEvent.click(screen.getByRole("button", { name: "New Host" }));
+    fireEvent.change(await screen.findByLabelText("Hostname or IP address"), { target: { value: "alias.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save and connect" }));
+    await waitFor(() => expect(onConnect).toHaveBeenCalledOnce());
+    expect(createHost).toHaveBeenCalledOnce();
+    expect(onConnect).toHaveBeenCalledWith(saved);
+    expect(useAppStore.getState().selectedHost).toEqual(saved);
+    expect(screen.queryByRole("dialog", { name: "New connection" })).toBeNull();
+  });
+
   it("opens the SSH config importer from an empty host list even when folders exist", () => {
     useAppStore.setState({ hosts: [], hostsPreferences: { sort: "name", descending: false, grouped: false } });
     const view = render(<HostDashboard onConnect={vi.fn()} />);

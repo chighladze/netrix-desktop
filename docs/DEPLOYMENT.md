@@ -26,8 +26,7 @@ Netrix is packaged as a Tauri desktop app with a bundled Rust backend sidecar.
 ## Development Run
 
 ```bash
-npm run build:sidecar:debug
-npm run tauri dev
+npm run dev
 ```
 
 In development, Tauri starts the debug backend binary from `backend-rs/target/debug/netrix_backend.exe` on Windows. The frontend dev server runs through `npm run dev --prefix frontend` on port 3000.

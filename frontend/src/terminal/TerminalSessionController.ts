@@ -4,7 +4,7 @@ import {
   getWsBase,
   refreshApiToken,
 } from "../api";
-import type { Host } from "../types/host";
+import type { Host, QuickConnectRequest } from "../types/host";
 import { isQuickConnectHost, redactHostSecrets } from "../types/host";
 import { sendTerminalInput, type TerminalSocket } from "./wire";
 import { parseConnectionInfo, type TerminalConnectionInfo } from "./connectionInfo";
@@ -409,6 +409,32 @@ export class TerminalSessionController {
       this.callbacks.onConnectedChange?.(false);
       this.scheduleAutoReconnect(message);
     }
+  }
+
+  /** An editor can only take over a failed, temporary connection with no session. */
+  beginQuickConnectEdit(): boolean {
+    if (this.disposed || this.closing || this.handoffBusy || this.snapshot.handoffPending ||
+        this.snapshot.sessionId !== null || this.snapshot.sessionUnavailable ||
+        (this.snapshot.status !== "error" && this.snapshot.status !== "disconnected") ||
+        !isQuickConnectHost(this.host) ||
+        (this.host.connection_type !== "ssh" && this.host.connection_type !== "telnet")) return false;
+    const reason = this.reconnectReason;
+    this.generation += 1;
+    this.connecting = false;
+    this.clearReconnectTimer();
+    this.replaceSocket(null);
+    if (reason) this.updateSnapshot({ errorMessage: reason });
+    return true;
+  }
+
+  retryQuickConnect(request: QuickConnectRequest): boolean {
+    if ((request.connection_type !== "ssh" && request.connection_type !== "telnet") ||
+        !this.beginQuickConnectEdit()) return false;
+    // Replace the complete transient request. configure() deliberately preserves
+    // previous credentials when React passes back a redacted descriptor.
+    this.host = { ...request, id: -1 };
+    this.reconnect();
+    return true;
   }
 
   reconnect(): void {

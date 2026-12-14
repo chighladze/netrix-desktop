@@ -129,7 +129,7 @@ interface NetworkMapProps {
 const NetworkMap: React.FC<NetworkMapProps> = ({ detachedMapId, initialViewState }) => {
   const isDetachedMode = !!detachedMapId;
   const {
-    hosts, addToast, addTerminalTab, setActiveView, openSftpForHost,
+    hosts, addToast, addRecentConnection, addTerminalTab, setActiveView, openSftpForHost,
     networkMapOpenIds, networkMapActiveId, networkMapDetachedIds, networkMapInitialized,
     setNetworkMapOpenIds, setNetworkMapActiveId, addNetworkMapDetached, removeNetworkMapDetached, setNetworkMapInitialized,
     setNetworkMapViewState,
@@ -138,6 +138,7 @@ const NetworkMap: React.FC<NetworkMapProps> = ({ detachedMapId, initialViewState
     useShallow((state) => ({
       hosts: state.hosts,
       addToast: state.addToast,
+      addRecentConnection: state.addRecentConnection,
       addTerminalTab: state.addTerminalTab,
       setActiveView: state.setActiveView,
       openSftpForHost: state.openSftpForHost,
@@ -434,6 +435,7 @@ const NetworkMap: React.FC<NetworkMapProps> = ({ detachedMapId, initialViewState
   // --- Open map in new window ---
 
   const openMapInNewWindow = useCallback(async (mapId: string, mapName: string) => {
+    if (useAppStore.getState().workspaceRestore) return;
     try {
       const windowId = `map-${mapId.substring(0, 8)}-${Date.now()}`;
 
@@ -2723,7 +2725,13 @@ const NetworkMap: React.FC<NetworkMapProps> = ({ detachedMapId, initialViewState
 
       {selectedNode && !editingNodeId && !inlineEditId && <NodeInspector node={selectedNode} nodes={nodes} edges={edges} icon={(ICON_MAP[selectedNode.icon] || ICON_MAP.generic).icon} typeLabel={(ICON_MAP[selectedNode.icon] || ICON_MAP.generic).label} ping={pingStatus} pingEnabled={pingEnabled} canOpenFiles={hosts.some((host) => host.id === selectedNode.host_id && host.connection_type === "ssh")}
         onClose={() => setSelectedNodeId(null)} onFocus={focusNode} onEdge={selectEdge} onFiles={() => void openFilesForNode(selectedNode.id)}
-        onTerminal={() => { const host = hosts.find((item) => item.id === selectedNode.host_id); if (host) { addTerminalTab(host); setActiveView("terminal"); } else addToast("Host not found", "error"); }}
+        onTerminal={() => {
+          const host = hosts.find((item) => item.id === selectedNode.host_id && item.id >= 0);
+          if (!host) return addToast("Host not found", "error");
+          void addRecentConnection(host);
+          addTerminalTab(host);
+          setActiveView("terminal");
+        }}
         onLink={() => { setConnectFromNodeId(selectedNode.id); setConnectSourceId(null); setActiveTool("select"); }} onEdit={() => setEditingNodeId(selectedNode.id)} onDelete={() => void deleteNode(selectedNode.id)} />}
       {selectedEdge && !selectedNode && <EdgeInspector key={`${activeMapId}:${selectedEdge.id}`} edge={selectedEdge} source={nodes.find((node) => node.id === selectedEdge.source_node_id)} target={nodes.find((node) => node.id === selectedEdge.target_node_id)} draft={{ ...edgeDraft(selectedEdge), ...edgeDrafts[selectedEdge.id] }}
         onDraft={(draft) => setEdgeDrafts((previous) => { const next = { ...previous }; if (draft) { const patch = edgePatch(selectedEdge, draft); if (Object.keys(patch).length) next[selectedEdge.id] = patch; else delete next[selectedEdge.id]; } else delete next[selectedEdge.id]; return next; })}

@@ -46,6 +46,27 @@ afterEach(() => vi.unstubAllGlobals());
 async function mountMap() { render(<NetworkMap />); await screen.findByRole("button", { name: "Select device Core Switch" }); }
 
 describe("NetMap workspace", () => {
+  it.each([true, false])("records a manual terminal request only for a linked saved host (available = %s)", async (available) => {
+    const host = { id: 7, revision: 1, name: "Core", hostname: "core.test", port: 22, username: "user", connection_type: "ssh" as const };
+    nodes.find((node) => node.id === "core")!.host_id = host.id;
+    const addRecentConnection = vi.fn().mockResolvedValue(undefined);
+    const addTerminalTab = vi.fn().mockReturnValue("new-tab");
+    useAppStore.setState({ activeView: "network-map", hosts: available ? [host] : [], addRecentConnection, addTerminalTab });
+    await mountMap();
+    chooseNode("Core Switch");
+    expect(addRecentConnection).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+    if (available) {
+      expect(addRecentConnection).toHaveBeenCalledExactlyOnceWith(host);
+      expect(addTerminalTab).toHaveBeenCalledExactlyOnceWith(host);
+      expect(useAppStore.getState().activeView).toBe("terminal");
+    } else {
+      expect(addRecentConnection).not.toHaveBeenCalled();
+      expect(addTerminalTab).not.toHaveBeenCalled();
+      expect(useAppStore.getState().activeView).toBe("network-map");
+    }
+  });
+
   it("does not save selection clicks and saves a completed drag once outside the canvas", async () => {
     await mountMap();
     const svg = screen.getByLabelText("Network topology canvas");

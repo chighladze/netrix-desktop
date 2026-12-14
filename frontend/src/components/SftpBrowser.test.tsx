@@ -107,6 +107,19 @@ describe("Files actions", () => {
     });
   });
 
+  it("records a saved host once when Terminal is requested from Files", () => {
+    const host = useAppStore.getState().hosts[0];
+    const addRecentConnection = vi.fn().mockResolvedValue(undefined);
+    const addTerminalTab = vi.fn().mockReturnValue("new-tab");
+    useAppStore.setState({ activeView: "files", addRecentConnection, addTerminalTab });
+    render(<SftpBrowser />);
+    expect(addRecentConnection).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(addRecentConnection).toHaveBeenCalledExactlyOnceWith(host);
+    expect(addTerminalTab).toHaveBeenCalledExactlyOnceWith(host);
+    expect(useAppStore.getState().activeView).toBe("terminal");
+  });
+
   it("offers a batch download for Ctrl-selected files and disables single-item mutations", async () => {
     const first = useAppStore.getState().sftpBrowserStates[1].selectedEntry!;
     const second = { ...first, name: "error.log", path: "/data/error.log" };

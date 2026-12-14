@@ -409,7 +409,22 @@ fn log_error(msg: &str) {
     }
 }
 
-fn validate_e2e_identifier(identifier: &str, expected: Option<&str>) -> Result<(), &'static str> {
+fn validate_startup_identifier(
+    identifier: &str,
+    expected: Option<&str>,
+    debug: bool,
+) -> Result<(), &'static str> {
+    // A direct debug launch can bypass the npm wrapper. Stop before plugins,
+    // legacy migration or the keychain can use the installed Console identity.
+    if debug
+        && identifier
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(APP_IDENTIFIER)
+    {
+        return Err(
+            "Debug builds cannot use the installed Netrix profile. Start with npm run dev.",
+        );
+    }
     let e2e = identifier.strip_prefix("com.netrix.e2e.");
     if e2e.is_some() || expected.is_some() {
         if expected != Some(identifier)
@@ -432,9 +447,10 @@ fn main() {
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
     let identifier = &context.config().identifier;
-    if let Err(message) = validate_e2e_identifier(
+    if let Err(message) = validate_startup_identifier(
         identifier,
         std::env::var("NETRIX_E2E_IDENTIFIER").ok().as_deref(),
+        cfg!(debug_assertions),
     ) {
         eprintln!("{message}");
         std::process::exit(2);
@@ -446,7 +462,7 @@ fn main() {
     #[cfg(windows)]
     let profile = if identifier == APP_IDENTIFIER {
         env::current_exe().and_then(|exe| portable::Profile::beside(&exe))
-            .unwrap_or_else(|error| portable::startup_error(&format!("Could not access the Portable folder. Extract Netrix to a writable folder and try again.\n\n{error}")))
+            .unwrap_or_else(|error| portable::startup_error(&format!("Could not use the Portable folder. Keep the entire folder, including Data, together on a writable local NTFS drive.\n\n{error}")))
     } else {
         None
     };
@@ -456,9 +472,11 @@ fn main() {
             if runtime_probe::run() != 0 {
                 portable::startup_error("Netrix Portable requires Microsoft Edge WebView2 Evergreen Runtime. Install the runtime on this PC, then start Netrix.exe again.");
             }
-            context.config_mut().identifier = profile.identifier;
+            let webview = profile.configure(context.config_mut()).unwrap_or_else(|error| {
+                portable::startup_error(&format!("Could not prepare Portable WebView2 storage. Check that Data\\WebView2 is a writable folder.\n\n{error}"))
+            });
             // The loader applies this to every webview, including detached windows.
-            env::set_var("WEBVIEW2_USER_DATA_FOLDER", profile.data.join("WebView2"));
+            env::set_var("WEBVIEW2_USER_DATA_FOLDER", webview);
             let builder = builder.append_invoke_initialization_script(
                 ";Object.defineProperty(window, '__NETRIX_PORTABLE__', { value: true });",
             );
@@ -632,11 +650,22 @@ mod tests {
     #[test]
     fn e2e_rejects_production_or_missing_build_identity_before_startup() {
         let test_id = "com.netrix.e2e.0123456789abcdef0123456789abcdef";
-        assert!(super::validate_e2e_identifier("com.netrix.app", Some(test_id)).is_err());
-        assert!(super::validate_e2e_identifier(test_id, None).is_err());
-        assert!(super::validate_e2e_identifier(test_id, Some(test_id)).is_ok());
-        assert!(super::validate_e2e_identifier("com.netrix.app", None).is_ok());
+        assert!(validate_startup_identifier(APP_IDENTIFIER, Some(test_id), false).is_err());
+        assert!(validate_startup_identifier(test_id, None, true).is_err());
+        assert!(validate_startup_identifier(test_id, Some(test_id), true).is_ok());
         assert_eq!(super::legacy_app_data_dir(test_id), None);
+    }
+
+    #[test]
+    fn debug_launch_cannot_claim_the_installed_profile() {
+        assert!(validate_startup_identifier(APP_IDENTIFIER, None, false).is_ok());
+        for id in [APP_IDENTIFIER, "COM.NETRIX.APP", "com.netrix.app."] {
+            assert!(validate_startup_identifier(id, None, true).is_err());
+        }
+        for id in ["com.netrix.dev", "com.netrix.terminal-smoke"] {
+            assert!(validate_startup_identifier(id, None, true).is_ok());
+            assert_eq!(legacy_app_data_dir(id), None);
+        }
     }
     use super::*;
 

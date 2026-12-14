@@ -58,6 +58,8 @@ Netrix $($Metadata.version) for Windows x64.
 
 $SignatureNote
 
+Back up your workspace before upgrading. See CHANGELOG.md for changes in this version.
+
 **Lightweight** is the recommended download for Windows x64. It uses the installed WebView2 runtime, or downloads it from Microsoft when necessary.
 
 - $($Downloads.lightweight.fileName) ($($Downloads.lightweight.size) bytes)
@@ -68,13 +70,13 @@ $SignatureNote
 - $($Downloads.offlineFull.fileName) ($($Downloads.offlineFull.size) bytes)
 - SHA-256: $($Downloads.offlineFull.sha256)
 
-**Portable ZIP** runs from an extracted folder. WebView2 Evergreen must be installed on each PC. Close Netrix and copy the whole folder, including Data, to move your workspace. Use your original master password on the new PC.
+**Portable ZIP** runs from an extracted, writable folder. For a new workspace, use a local NTFS drive that supports hard links. Install WebView2 Evergreen on each PC. Close Netrix and copy the whole folder, including Data, to move your workspace. Use your original master password on the new PC.
 
 - $($Archive.Name) ($($Archive.Length) bytes)
 - SHA-256: $ArchiveHash
 
 - Source commit: $SourceCommit
-- Automated checks: the complete Netrix release gate passed before this package was prepared.
+- See docs/build_instructions.md for verification steps.
 
 Before publishing, record the clean-profile checks for both installers and the two-PC transfer result for this Portable ZIP using docs/build_instructions.md.
 "@

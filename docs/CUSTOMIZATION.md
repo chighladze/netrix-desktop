@@ -24,8 +24,8 @@ Read the nearest implementation and tests, make one focused change, then run
 
 ## Keep a fork's data separate
 
-The stock app identifier is `com.netrix.app`. Its source build can share the
-official app's workspace. For an independent fork, choose your own product name
+The development launcher selects `com.netrix.dev`. An unmodified release
+build uses `com.netrix.app` and can share the installed workspace. For an independent fork, choose your own product name
 and unique identifier in `src-tauri/tauri.conf.json`, then review native data-path
 and legacy-migration behavior before running it. A fresh Windows user or a VM is
 the simplest isolated place to test. Preserve an encrypted backup and its password.

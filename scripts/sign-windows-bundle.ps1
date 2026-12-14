@@ -96,10 +96,12 @@ try {
 
     # NSIS reads externalBin from its staged path. Sign it before NSIS embeds
     # it, regardless of the Tauri CLI's external-binary signing behavior.
+    [void](Get-VerifiedReleaseBackendHash -RepoRoot $RepoRoot)
     & $SignToolPath @SignArguments $StagedSidecar
     if ($LASTEXITCODE -ne 0) {
         throw "signtool failed to sign the staged backend (exit code $LASTEXITCODE)."
     }
+    $SignedSidecarHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $StagedSidecar).Hash
 
     # The bundler signs the main EXE after patching it and before embedding
     # it (including the probe), signs the uninstaller, then signs Setup.
@@ -122,6 +124,9 @@ try {
         }
     }
     Copy-Item -LiteralPath $StagedSidecar -Destination $OutputSidecar -Force
+    if ((Get-VerifiedReleaseBackendHash -RepoRoot $RepoRoot -Signed) -ne $SignedSidecarHash) {
+        throw 'Signed backend changed during installer packaging.'
+    }
     Write-Host 'Verified signatures for the shell, sidecar and both NSIS installers.'
 } finally {
     $env:WINDOWS_CERTIFICATE = $CertificateBase64

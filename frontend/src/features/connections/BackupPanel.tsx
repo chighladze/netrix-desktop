@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { useAppStore, type AppSettings } from "../../state/store";
-import { downloadJson, safePreferences } from "./api";
-import { connectionRequest as request } from "./api";
+import { useAppStore } from "../../state/store";
+import { connectionRequest as request, downloadJson } from "./api";
+import { restoreWorkspace } from "./workspaceRestore";
 import { input, button, Field, useTask } from "./shared";
 export default function Backups() {
   const [password, setPassword] = useState("");
@@ -71,7 +71,8 @@ export default function Backups() {
       <div className="space-y-4 rounded-card border border-amber-400/20 bg-amber-400/5 p-4">
         <h3 className="font-semibold text-amber-200">Restore replaces the current workspace</h3>
         <p className="text-sm text-gray-400">
-          Export the current workspace first. Close all terminal sessions and tunnels. Restored
+          Export the current workspace first. Close all terminal sessions, tunnels and detached
+          windows. Finish or cancel file transfers. Restored
           credentials will use this computer’s existing vault password.
         </p>
         <input
@@ -115,57 +116,7 @@ export default function Backups() {
             task.busy || !unlocked || !archive || !password || restorePhrase !== "RESTORE BACKUP"
           }
           onClick={() =>
-            void task.run(async () => {
-              const result = await request<{
-                preferences?: {
-                  settings?: unknown;
-                  terminalLayout?: unknown;
-                  definedGroups?: unknown;
-                  collapsedGroups?: unknown;
-                };
-              }>("/backups/restore", "POST", { password, archive, confirmation: restorePhrase });
-              const state = useAppStore.getState();
-              const preferences = safePreferences(
-                result.preferences?.settings,
-                state.settings as unknown as Record<string, unknown>,
-              );
-              for (const category of Object.keys(preferences) as (keyof AppSettings)[]) {
-                const saved = state.updateSettings(
-                  category,
-                  preferences[category] as Partial<AppSettings[typeof category]>,
-                );
-                if (!saved)
-                  throw new Error(
-                    "Workspace restored, but local preferences could not be saved. Check local storage before reloading.",
-                  );
-              }
-              const layout = result.preferences?.terminalLayout;
-              if (
-                layout === "single" ||
-                layout === "columns" ||
-                layout === "rows" ||
-                layout === "grid"
-              )
-                state.setTerminalLayout(layout);
-              for (const name of ["definedGroups", "collapsedGroups"] as const) {
-                const incoming = result.preferences?.[name];
-                const groups = Array.isArray(incoming)
-                  ? incoming
-                      .filter(
-                        (value): value is string =>
-                          typeof value === "string" && value.length <= 100,
-                      )
-                      .slice(0, 10000)
-                  : [];
-                localStorage.setItem(name, JSON.stringify(groups));
-                useAppStore.setState({ [name]: new Set(groups) });
-              }
-              localStorage.removeItem("netrix_layout");
-              setPassword("");
-              setConfirmation("");
-              setArchive(null);
-              window.location.reload();
-            })
+            void task.run(() => restoreWorkspace({ password, archive, confirmation: restorePhrase }))
           }
         >
           {task.busy ? "Restoring…" : "Replace workspace from backup"}

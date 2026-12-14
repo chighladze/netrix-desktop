@@ -285,6 +285,7 @@ const loadRecentConnections = async (): Promise<RecentConnection[]> => {
 };
 
 interface AppState extends HostsActions {
+  workspaceRestore: "pending" | "reloading" | "preferences-failed" | "unconfirmed" | null;
   appSecurity: { locked: boolean | null; revision: number; error: string | null;
     databaseMode?: "setup" | "upgrade" | "encrypted" | "open"; databaseEncrypted?: boolean; databaseBusy?: boolean };
   hosts: SavedHostDto[];
@@ -553,6 +554,7 @@ const syncTerminalSessionSettings = (tabs: AppState["terminalTabs"], settings: A
 };
 
 export const useAppStore = create<AppState>((set, get) => ({
+  workspaceRestore: null,
   hosts: [],
   hostsLoading: false, hostsError: null, hostsEpoch: 0,
   selectedHost: null,
@@ -1345,6 +1347,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   
   setActiveView: (view, connectionsTab) => set((state) => {
+    if (state.workspaceRestore) return {};
     if (view !== "terminal" && Object.values(state.terminalTransfers).some((transfer) => transfer.direction === "incoming")) return {};
     return {
       activeView: view,
@@ -1471,6 +1474,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Layout persistence
   saveLayout: () => {
+    if (get().workspaceRestore) return;
     if (new URLSearchParams(window.location.search).get("detached") === "true") return;
     const state = get();
     const layout = state.terminalTabs.map((t) => ({ hostId: t.host.id }));
@@ -1483,6 +1487,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   restoreLayout: () => {
+    if (get().workspaceRestore) return;
     try {
       const raw = localStorage.getItem("netrix_layout");
       if (!raw) return;

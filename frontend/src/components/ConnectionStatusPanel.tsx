@@ -19,11 +19,12 @@ interface Props {
   closing?: boolean;
   onReady?: () => void;
   onReconnect: () => void;
+  onEditConnection?: () => void;
   onClose: () => Promise<boolean>;
   onUnlock: (password: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
-export default function ConnectionStatusPanel({ host, status, errorMessage, progressStep, sessionUnavailable, vaultLocked, exiting, closing, onReady, onReconnect, onClose, onUnlock }: Props) {
+export default function ConnectionStatusPanel({ host, status, errorMessage, progressStep, sessionUnavailable, vaultLocked, exiting, closing, onReady, onReconnect, onEditConnection, onClose, onUnlock }: Props) {
   const titleId = useId(), passwordId = useId();
   const [elapsed, setElapsed] = useState(0);
   const [password, setPassword] = useState("");
@@ -112,6 +113,9 @@ export default function ConnectionStatusPanel({ host, status, errorMessage, prog
           </form>}
           {!connected && <div className="connection-actions">
             {!waiting && !needsUnlock && <button className="connection-button connection-primary" disabled={actionBusy} onClick={onReconnect}><IoRefresh aria-hidden="true" />{sessionUnavailable ? "Start new session" : "Reconnect"}</button>}
+            {!waiting && !needsUnlock && !sessionUnavailable && onEditConnection && (
+              <button className="connection-button connection-secondary" disabled={actionBusy} onClick={onEditConnection}>Edit connection</button>
+            )}
             <button className="connection-button connection-secondary" disabled={actionBusy} onClick={() => void close()}>{busy === "close" || closing ? "Closing…" : waiting ? "Cancel connection" : "Close tab"}</button>
           </div>}
           {actionError && <p className="connection-action-error" role="alert">{actionError}</p>}

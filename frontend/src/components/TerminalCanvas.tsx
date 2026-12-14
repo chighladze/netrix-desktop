@@ -1,6 +1,7 @@
 import { broadcastUserInput, sendQuickAction } from "../terminal/userInput";
 import { terminalRuntimeOptions, terminalBellGain, applyTerminalPreferences } from "../features/settings/terminalOptions";
 import { createTerminalPasteHandler } from "../terminal/paste";
+import { KeywordHighlights } from "../terminal/keywordHighlights";
 import type { TerminalConnectionInfo } from "../terminal/connectionInfo";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
@@ -26,6 +27,8 @@ import TerminalHistory from "./TerminalHistory";
 import "../terminal/sessionChrome.css";
 import TerminalTransferOverlay from "./TerminalTransferOverlay";
 import ConnectionStatusPanel from "./ConnectionStatusPanel";
+import HostFormModal from "./HostFormModal";
+import { redactHostSecrets, type QuickConnectDescriptor, type QuickConnectRequest } from "../types/host";
 
 interface TerminalCanvasProps {
   tabId: string;
@@ -202,6 +205,28 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
   const [isVaultError, setIsVaultError] = useState(initialControllerSnapshot.isVaultError);
   const [sessionUnavailable, setSessionUnavailable] = useState(initialControllerSnapshot.sessionUnavailable);
   const [apiBase, setApiBase] = useState<string | null>(null);
+  const [quickEdit, setQuickEdit] = useState<Pick<QuickConnectDescriptor, "hostname" | "port" | "username" | "connection_type"> | null>(null);
+  const canEditQuick = host.id === -1 && (host.connection_type === "ssh" || host.connection_type === "telnet")
+    && !isSessionHandoff && !sessionUnavailable && !handoffPending && !isClosing
+    && (status === "error" || status === "disconnected");
+
+  const editQuickConnection = () => {
+    if (!canEditQuick || !sessionController.beginQuickConnectEdit()) return;
+    const { hostname, port, username, connection_type } = host;
+    setQuickEdit({ hostname, port, username, connection_type });
+  };
+
+  const retryQuickConnection = (request: QuickConnectRequest) => {
+    const state = useAppStore.getState();
+    const tab = state.terminalTabs.find((item) => item.id === tabId);
+    if (state.workspaceRestore || state.terminalTransfers[tabId] || state.terminalClosures[tabId] ||
+        tab?.host.id !== -1 || hasExistingSession() || !sessionController.retryQuickConnect(request)) return;
+    const descriptor = redactHostSecrets({ ...request, id: -1 });
+    useAppStore.setState((current) => ({
+      terminalTabs: current.terminalTabs.map((item) => item.id === tabId ? { ...item, host: descriptor } : item),
+      selectedHost: current.activeTabId === tabId ? descriptor : current.selectedHost,
+    }));
+  };
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -246,9 +271,8 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
   const [recentCommands, setRecentCommands] = useState<RecentCommandEntry[]>(loadRecentCommands);
   
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const keywordDecorationsRef = useRef<any[]>([]);
+  const highlightsRef = useRef<KeywordHighlights | null>(null);
   const lastHighlightedLineRef = useRef<number>(-1);
-  const applyHighlightsRef = useRef<any>(null);
   
   // Track last copied text for intelligent right-click behavior
   const lastCopiedTextRef = useRef<string>("");
@@ -726,73 +750,18 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
     return () => window.removeEventListener('keydown', handleGlobalKeyDown, true);
   }, [isVisible, tabId, updateSearchState, currentTerminalInstance, openLauncher, closeLauncher]);
 
-  // --- Keyword Highlighting Implementation ---
-  const applyHighlights = useCallback((start: number, end: number) => {
-    const term = currentTerminalInstance;
-    const rules = settings.terminal.highlightRules?.filter(r => r.keyword && r.isActive) || [];
-    if (!term || rules.length === 0) return;
-
-    for (let i = start; i <= end; i++) {
-      const line = term.buffer.active.getLine(i);
-      if (!line) continue;
-      const text = line.translateToString(true);
-      
-      // Clear existing keyword decorations for THIS specific line to avoid overlaps
-      keywordDecorationsRef.current.forEach(d => {
-        if (d.marker.line === i) d.dispose();
-      });
-
-      rules.forEach(rule => {
-        let pos = text.indexOf(rule.keyword);
-        while (pos !== -1) {
-          const cursorLine = term.buffer.active.baseY + term.buffer.active.cursorY;
-          const marker = term.registerMarker(i - cursorLine);
-          if (marker) {
-            const decoration = term.registerDecoration({
-              marker,
-              x: pos,
-              width: rule.keyword.length,
-              ...(rule.highlightType === 'foreground' 
-                ? { foregroundColor: rule.color } 
-                : { backgroundColor: rule.color + '44' }) // 25% opacity for background
-            });
-            if (decoration) {
-              keywordDecorationsRef.current.push(decoration);
-              decoration.onDispose(() => {
-                keywordDecorationsRef.current = keywordDecorationsRef.current.filter(d => d !== decoration);
-              });
-            }
-          }
-          pos = text.indexOf(rule.keyword, pos + 1);
-        }
-      });
-    }
-  }, [tabId, currentTerminalInstance, settings.terminal.highlightRules]);
-
-  // Update ref whenever applyHighlights changes
-  useEffect(() => {
-    applyHighlightsRef.current = applyHighlights;
-  }, [applyHighlights]);
-
-  // Re-scan buffer when rules change
   useEffect(() => {
     const term = currentTerminalInstance;
     if (!term) return;
-
-    // Clear existing decorations
-    keywordDecorationsRef.current.forEach(d => d.dispose());
-    keywordDecorationsRef.current = [];
-
-    const rules = settings.terminal.highlightRules?.filter(r => r.keyword && r.isActive) || [];
-    if (rules.length === 0) return;
-
-    // Scan the entire current scrollback
-    const totalLines = term.buffer.active.length;
-    applyHighlights(0, totalLines - 1);
+    const highlights = new KeywordHighlights(term, settings.terminal.highlightRules ?? []);
+    highlightsRef.current = highlights;
+    highlights.refresh(0, term.buffer.active.length - 1);
     lastHighlightedLineRef.current = term.buffer.active.baseY + term.buffer.active.cursorY;
+    return () => {
+      highlights.clear();
+      if (highlightsRef.current === highlights) highlightsRef.current = null;
+    };
   }, [tabId, settings.terminal.highlightRules, currentTerminalInstance]);
-
-  // Sync highlights on new data (handled in ws.onmessage)
 
   // Active settings with fallback to global
   const activeTheme = host.terminal_theme || globalTheme;
@@ -1119,10 +1088,10 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
         const currentLine = term.buffer.active.baseY + term.buffer.active.cursorY;
         if (currentLine !== lastHighlightedLineRef.current) {
           const start = Math.max(0, lastHighlightedLineRef.current);
-          applyHighlightsRef.current?.(start, currentLine);
+          highlightsRef.current?.refresh(start, currentLine);
           lastHighlightedLineRef.current = currentLine;
         } else if (data.length > 0) {
-          applyHighlightsRef.current?.(currentLine, currentLine);
+          highlightsRef.current?.refresh(currentLine, currentLine);
         }
       });
       if (settingsRef.current.keyboard.scrollOnOutput && isAtBottom) {
@@ -1375,8 +1344,7 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
       resizeDisposable.dispose();
       selectionDisposable.dispose();
       bellDisposable.dispose();
-      keywordDecorationsRef.current.forEach((decoration) => decoration.dispose());
-      keywordDecorationsRef.current = [];
+      highlightsRef.current?.clear();
       if (useAppStore.getState().terminalInstances[tabId] === term) {
         useAppStore.getState().setTerminalInstance(tabId, null);
       }
@@ -1422,10 +1390,19 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
           host={host} status={status} progressStep={progressStep} errorMessage={errorMessage}
           sessionUnavailable={sessionUnavailable} vaultLocked={isVaultError && !isVaultUnlocked}
           exiting={overlayExiting} closing={isClosing} onReconnect={handleReconnect}
+          onEditConnection={canEditQuick ? editQuickConnection : undefined}
           onReady={scheduleOverlayExit}
           onClose={() => removeTerminalTab(tabId)}
           onUnlock={(password) => useAppStore.getState().unlockVault(password)}
         />}
+        {quickEdit && canEditQuick && (
+          <HostFormModal
+            isOpen intent="quick" initialConnection={quickEdit} apiBase={apiBase ?? ""}
+            onClose={() => setQuickEdit(null)}
+            onSave={() => addToast("Host saved successfully", "success")}
+            onQuickConnect={retryQuickConnection}
+          />
+        )}
       </div>
 
         {/* Docked search keeps terminal rows unobscured. */}

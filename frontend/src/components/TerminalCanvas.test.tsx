@@ -46,6 +46,7 @@ const harness = vi.hoisted(() => {
   let renderer: ((data: string, replay: boolean) => void) | null = null;
   const controller = {
     getSnapshot: () => snapshot, getSocket: () => socket, configure: vi.fn(),
+    beginQuickConnectEdit: vi.fn(() => true), retryQuickConnect: vi.fn(() => true),
     subscribe: (callback: (value: typeof snapshot) => void) => { subscriber = callback; return () => { subscriber = null; }; },
     attachRenderer: (callback: NonNullable<typeof renderer>) => { renderer = callback; return () => { renderer = null; }; },
     connect: vi.fn(), reconnect: vi.fn(), send: vi.fn(), updateSize: vi.fn(),
@@ -68,6 +69,16 @@ vi.mock("../terminal/TerminalSessionController", async (importOriginal) => ({
 }));
 vi.mock("../api", () => ({ getApiBase: async () => "http://127.0.0.1:8080", fetchJsonOrThrow: vi.fn() }));
 vi.mock("./TerminalHints", () => ({ default: () => null }));
+vi.mock("./HostFormModal", () => ({
+  default: (props: { initialConnection: import("../types/host").QuickConnectRequest;
+    onQuickConnect: (request: import("../types/host").QuickConnectRequest) => void; onClose: () => void }) => (
+    <button data-prefill={JSON.stringify(props.initialConnection)} onClick={() => {
+      props.onQuickConnect({ ...props.initialConnection, hostname: "new.invalid", name: "New lab",
+        password: "fixture-password", private_key: "fixture-key", passphrase: "fixture-phrase" });
+      props.onClose();
+    }}>Submit edited connection</button>
+  ),
+}));
 vi.mock("./TerminalTransferOverlay", () => ({ default: () => null }));
 
 import type { SavedHostDto } from "../state/store";
@@ -152,14 +163,35 @@ describe("connection presentation lifecycle", () => {
     expect((view.container.firstChild as HTMLElement).style.backgroundImage).toBe("none");
   });
 
-  async function mountFresh() {
+  async function mountFresh(profile: import("../types/host").TerminalHost = host) {
     Object.assign(harness.snapshot, { status: "connecting", sessionId: null });
     useAppStore.setState({ activeView: "terminal", activeTabId: "fresh",
-      terminalTabs: [{ id: "fresh", host, isConnected: false }], terminalInstances: {},
+      terminalTabs: [{ id: "fresh", host: profile, isConnected: false }], terminalInstances: {},
       terminalSockets: {}, sessionIds: {}, tabStatuses: { fresh: "connecting" }, terminalClosures: {},
     });
-    await act(async () => { render(<TerminalCanvas tabId="fresh" host={host} />); });
+    await act(async () => { render(<TerminalCanvas tabId="fresh" host={profile} />); });
   }
+
+  it.each(["ssh", "telnet"] as const)("edits only a failed temporary %s connection without storing secrets", async (connection_type) => {
+    const fields = { hostname: "old.invalid", port: 2222, username: "fixture", connection_type };
+    await mountFresh({ id: -1, name: "Old lab", ...fields });
+    expect(screen.queryByRole("button", { name: "Edit connection" })).toBeNull();
+    act(() => harness.emit({ status: "error", errorMessage: "Connection failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit connection" }));
+    expect(harness.controller.beginQuickConnectEdit).toHaveBeenCalledOnce();
+    const submit = screen.getByRole("button", { name: "Submit edited connection" });
+    expect(JSON.parse(submit.getAttribute("data-prefill")!)).toEqual(fields);
+    fireEvent.click(submit);
+    expect(harness.controller.retryQuickConnect).toHaveBeenCalledWith(
+      expect.objectContaining({ hostname: "new.invalid", password: "fixture-password" }),
+    );
+    const state = useAppStore.getState();
+    const expected = { id: -1, name: "New lab", ...fields, hostname: "new.invalid" };
+    expect(state.terminalTabs).toEqual([{ id: "fresh", host: expected, isConnected: false }]);
+    expect(state.selectedHost).toEqual(expected);
+    expect(JSON.stringify(localStorage)).not.toContain("fixture-password");
+    expect(harness.controller.reconnect).not.toHaveBeenCalled();
+  });
 
   it("keeps receiving output while the last discharge finishes, then reveals and focuses the terminal", async () => {
     const sweep = mockConnectionSweep();
@@ -218,6 +250,7 @@ describe("connection presentation lifecycle", () => {
     await mountFresh();
     act(() => harness.emit({ status: "error", errorMessage: "Connection timed out" }));
     expect(screen.getByRole("heading", { name: "The host didn’t respond" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Edit connection" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     expect(harness.controller.reconnect).toHaveBeenCalledOnce();
     const removeTerminalTab = vi.fn(async () => true);

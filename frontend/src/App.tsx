@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, DialogPanel, DialogTitle, Description } from "@headlessui/react";
 import { applyVaultStartupPolicy } from "./features/vault/startup";
+import WorkspaceRestoreBoundary from "./features/connections/WorkspaceRestoreBoundary";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -1024,7 +1025,7 @@ const App: React.FC = () => {
 
 
   return (
-    <div className="relative flex flex-col h-screen overflow-hidden bg-background-midnight">
+    <WorkspaceRestoreBoundary>
       <TitleBar
         onSettings={() => setActiveView("settings")}
         onClose={handleAppClose}
@@ -1228,7 +1229,7 @@ const App: React.FC = () => {
       <ToastContainer />
       {problemReportOpen && !reportBlocked && <ReportProblemModal onClose={() => setProblemReportOpen(false)} />}
       <ConfirmModal />
-    </div>
+    </WorkspaceRestoreBoundary>
   );
 };
 

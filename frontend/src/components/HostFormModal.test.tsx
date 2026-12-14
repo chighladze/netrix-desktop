@@ -41,6 +41,102 @@ beforeEach(() => {
 });
 
 describe("Hosts form integration", () => {
+  it("waits for Vault unlock and connects once with the saved, secret-free response", async () => {
+    const onSave = vi.fn(), onClose = vi.fn(), onSaveAndConnect = vi.fn(), onQuickConnect = vi.fn();
+    let finishUnlock!: (value: { ok: boolean }) => void;
+    const unlockVault = vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { finishUnlock = resolve; }));
+    useAppStore.setState({ isVaultUnlocked: false, unlockVault });
+    request.mockResolvedValueOnce({ ...host, id: 73, revision: 1, hostname: "canonical.test", jump_host_id: null, has_password: true });
+    render(<HostFormModal isOpen apiBase="http://127.0.0.1:8000" {...{ onSave, onClose, onSaveAndConnect, onQuickConnect }} />);
+    fireEvent.change(screen.getByLabelText("Hostname or IP address"), { target: { value: "alias.test" } });
+    fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "fixture-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save and connect" }));
+    fireEvent.change(await screen.findByPlaceholderText("Master password"), { target: { value: "fixture-master" } });
+    fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(unlockVault).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(onSaveAndConnect).not.toHaveBeenCalled();
+    await act(async () => finishUnlock({ ok: true }));
+    await waitFor(() => expect(onSaveAndConnect).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][1]?.method).toBe("POST");
+    const saved = onSaveAndConnect.mock.calls[0][0];
+    expect(saved).toBe(useAppStore.getState().hosts.find((entry) => entry.id === 73));
+    expect(saved).toMatchObject({ id: 73, hostname: "canonical.test", credential_id: 10, has_password: true });
+    for (const field of ["password", "private_key", "passphrase"]) expect(saved).not.toHaveProperty(field);
+    expect(onSave).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onQuickConnect).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed save editable and never carries connect intent into the next save", async () => {
+    const onSave = vi.fn(), onClose = vi.fn(), onSaveAndConnect = vi.fn();
+    request.mockRejectedValueOnce(new ApiError("Could not save this host", 409))
+      .mockResolvedValueOnce([host]).mockResolvedValueOnce({ ...host, id: 91 });
+    render(<HostFormModal isOpen apiBase="http://127.0.0.1:8000" {...{ onSave, onClose, onSaveAndConnect }} />);
+    const address = screen.getByLabelText("Hostname or IP address") as HTMLInputElement;
+    fireEvent.change(address, { target: { value: "retry.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save and connect" }));
+    await screen.findByText("Could not save this host");
+    expect(address.value).toBe("retry.test");
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSaveAndConnect).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save host" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(onSaveAndConnect).not.toHaveBeenCalled();
+  });
+
+  it("keeps Enter as Save host and hides Save and connect during edits", async () => {
+    const props = { isOpen: true, apiBase: "http://127.0.0.1:8000", onClose: vi.fn(), onSave: vi.fn(), onSaveAndConnect: vi.fn() };
+    request.mockResolvedValueOnce({ ...host, id: 82 });
+    const view = render(<HostFormModal {...props} />);
+    const address = screen.getByLabelText("Hostname or IP address");
+    fireEvent.change(address, { target: { value: "enter.test" } });
+    expect((screen.getByRole("button", { name: "Save and connect" }) as HTMLButtonElement).type).toBe("button");
+    fireEvent.submit(address.closest("form")!);
+    await waitFor(() => expect(props.onSave).toHaveBeenCalledOnce());
+    expect(props.onSaveAndConnect).not.toHaveBeenCalled();
+    view.rerender(<HostFormModal {...props} hostToEdit={host} />);
+    expect(screen.queryByRole("button", { name: "Save and connect" })).toBeNull();
+  });
+
+  it.each(["ssh", "telnet"] as const)("prefills only the four %s endpoint fields on Quick Connect retry", (protocol) => {
+    const initialConnection = {
+      hostname: "retry.test", username: "operator", port: 2424, connection_type: protocol,
+      name: "old name", password: "old password", private_key: "old key", passphrase: "old phrase", group: "Production",
+    };
+    const props = { isOpen: true, apiBase: "http://127.0.0.1:8000", onClose: vi.fn(), onSave: vi.fn(),
+      onSaveAndConnect: vi.fn(), onQuickConnect: vi.fn() };
+    const view = render(<HostFormModal {...props} intent="quick" initialConnection={initialConnection} />);
+    expect(screen.queryByRole("button", { name: "Save and connect" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Serial" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Local shell" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "SSH" })).toBeDefined();
+    expect(screen.getByRole("radio", { name: "Telnet" })).toBeDefined();
+    expect((screen.getByLabelText(/^Display name/) as HTMLInputElement).value).toBe("");
+    expect((screen.getByPlaceholderText("Enter password") as HTMLInputElement).value).toBe("");
+    const address = screen.getByLabelText("Hostname or IP address") as HTMLInputElement;
+    expect(address.value).toBe("retry.test");
+    fireEvent.change(address, { target: { value: "edited.test" } });
+    view.rerender(<HostFormModal {...props} intent="quick" initialConnection={{ ...initialConnection }} />);
+    fireEvent.submit(address.closest("form")!);
+    const payload = props.onQuickConnect.mock.calls[0][0];
+    expect(payload).toMatchObject({ hostname: "edited.test", username: "operator", port: 2424, connection_type: protocol, group: "Default" });
+    for (const field of ["password", "private_key", "passphrase"]) expect(payload).not.toHaveProperty(field);
+    expect(request).not.toHaveBeenCalled();
+    expect(props.onSaveAndConnect).not.toHaveBeenCalled();
+  });
+
+  it("ignores non-network retry data and never seeds a new saved host from retry details", () => {
+    const props = { isOpen: true, apiBase: "http://127.0.0.1:8000", onClose: vi.fn(), onSave: vi.fn(), onQuickConnect: vi.fn() };
+    const endpoint = { hostname: "ignored.test", username: "old", port: 2424 };
+    const view = render(<HostFormModal {...props} intent="quick" initialConnection={{ ...endpoint, connection_type: "local" }} />);
+    expect((screen.getByLabelText("Hostname or IP address") as HTMLInputElement).value).toBe("");
+    view.rerender(<HostFormModal {...props} initialConnection={{ ...endpoint, connection_type: "ssh" }} />);
+    expect((screen.getByLabelText("Hostname or IP address") as HTMLInputElement).value).toBe("");
+  });
+
   it("keeps independent network ports while switching protocols and resets them on a fresh form", () => {
     const props = { apiBase: "http://127.0.0.1:8000", onClose: vi.fn(), onSave: vi.fn() };
     const view = render(<HostFormModal {...props} isOpen />);

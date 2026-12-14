@@ -23,6 +23,70 @@ function Get-AuthenticodeSignature {
     param([string] $LiteralPath)
     [PSCustomObject]@{ Status = $global:NetrixReleaseTestSignatureStatus }
 }
+
+function Test-PortableRelease {
+    $Repo = Join-Path $TestRoot 'portable fixture'
+    $Script = Join-Path $Repo 'scripts/build-windows-portable.ps1'
+    $Output = Join-Path $Repo 'artifacts'
+    $Shell = Join-Path $Repo 'src-tauri/target/release/netrix.exe'
+    $Release = Join-Path $Repo 'src-tauri/target/release/netrix_backend.exe'
+    $Staged = Join-Path $Repo 'src-tauri/binaries/netrix_backend-x86_64-pc-windows-msvc.exe'
+    $Built = Join-Path $Repo 'backend-rs/target/x86_64-pc-windows-msvc/release/netrix_backend.exe'
+    foreach ($Path in @($Shell, $Staged, $Built, (Join-Path $Repo 'scripts/lib/windows-release.ps1'))) {
+        New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../build-windows-portable.ps1') -Destination $Script
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lib/windows-release.ps1') -Destination (Join-Path $Repo 'scripts/lib')
+    Set-Content -LiteralPath (Join-Path $Repo 'LICENSE') -Value 'Fixture'
+    Set-Content -LiteralPath $Shell -Value 'Shell bytes'
+    foreach ($File in @($Built, $Release)) { Set-Content -LiteralPath $File -Value 'Release bytes' }
+
+    # Model version resources on inert files. ZIP creation and all SHA-256
+    # comparisons use the actual bytes and the production packaging script.
+    function Get-Item([string] $LiteralPath) {
+        $File = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath
+        if ($File.Extension -eq '.exe') {
+            return [PSCustomObject]@{
+                Name = $File.Name
+                FullName = $File.FullName
+                VersionInfo = @{ ProductName = 'Netrix'; ProductVersion = '0.3.0-beta.1' }
+            }
+        }
+        return $File
+    }
+
+    $Package = { & $Script -Tag v0.3.0-beta.1 -OutputDirectory $Output }
+    Set-Content -LiteralPath $Staged -Value 'Debug bytes'
+    Expect-Failure $Package 'Staged backend differs'
+    Copy-Item -LiteralPath $Staged -Destination $Release -Force
+    Expect-Failure $Package 'static Cargo release build'
+    Assert (!(Test-Path -LiteralPath $Output)) 'Failed checks must not create a ZIP.'
+    foreach ($File in @($Staged, $Release)) { Copy-Item -LiteralPath $Built -Destination $File -Force }
+    $Archive = & $Package
+    $Expected = @{
+        'Netrix.exe' = (Get-FileHash -LiteralPath $Shell).Hash
+        'netrix_backend.exe' = (Get-FileHash -LiteralPath $Built).Hash
+    }
+    Assert-PortableExecutableHashes $Archive.FullName $Expected
+    $Expected['netrix_backend.exe'] = '0' * 64
+    Expect-Failure { Assert-PortableExecutableHashes $Archive.FullName $Expected } 'netrix_backend.exe differs'
+    Remove-Item -LiteralPath $Archive.FullName
+
+    # Signing changes the digest after the static build check. Both final
+    # copies must still match before a signed backend can be archived.
+    $global:NetrixReleaseTestSignatureStatus = 'Valid'
+    try {
+        Set-Content -LiteralPath $Staged -Value 'Signed release bytes'
+        Expect-Failure $Package 'Staged backend differs'
+        Copy-Item -LiteralPath $Staged -Destination $Release -Force
+        $Archive = & $Package
+        $Expected['netrix_backend.exe'] = (Get-FileHash -LiteralPath $Staged).Hash
+        Assert-PortableExecutableHashes $Archive.FullName $Expected
+    } finally {
+        $global:NetrixReleaseTestSignatureStatus = 'NotSigned'
+    }
+}
+
 function gh {
     $global:NetrixReleaseTestCalls += ,@($args)
     $global:LASTEXITCODE = 0
@@ -146,6 +210,7 @@ try {
     Set-Content -LiteralPath $Manifest -Value $Rows -Encoding ascii
     Add-Content -LiteralPath (Join-Path $TestRoot $Names[1]) -Value 'tampered'
     Expect-Failure $InvokeDraft 'SHA256 does not match'
+    Test-PortableRelease
     Write-Host 'All release safety scenarios passed'
 } finally {
     $env:GH_TOKEN = $OriginalToken

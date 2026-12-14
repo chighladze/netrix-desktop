@@ -1,16 +1,16 @@
-# Netrix 0.3.0-beta.13 source
+# Netrix Console 0.3.0-beta.14 source candidate
 
-The three Windows x64 downloads were built from commit `263bb26ce031c69fddcf0d729cfd6209b1839f21`. Lightweight is the primary installer. [Release metadata](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/release.json).
+The unsigned Windows x64 candidate was built from commit `02605954ca68c5469887a52c51bb644054f9dfac`. The complete `frontend/`, `backend-rs/` and `src-tauri/` trees and both root npm files match that build source. The public repository maintains its own development guides and Windows CI. Its history begins with the [beta.8 source snapshot](https://github.com/chighladze/netrix-desktop/tree/v0.3.0-beta.8).
 
-| Windows x64 download | Bytes | SHA-256 |
+The table identifies the candidate files under test. Rebuilding locally can produce different hashes. The [beta.13 release](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.13) and its [matching source](https://github.com/chighladze/netrix-desktop/tree/v0.3.0-beta.13) remain available.
+
+| Windows x64 candidate | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Lightweight | 9,350,018 | `3f157c37fb625da6cff03db17519d69c50946575a067682aba4ebfbf66b6a2b6` |
-| Offline Full | 305,518,698 | `7f5650b0bf3ec203a227cc293fcc0502a6052e84b8c632dd71b97b21c26fb56b` |
-| Portable ZIP | 9,956,736 | `0addcc441992d8e4a580a39eb8f8c119021f7d44839a672019b05987fa0a2ff2` |
+| Lightweight | 9,221,989 | `285990cb8b683da8a3ec3c210bc88b00cd2848eeb32c449e0f9f89b04bcb0e08` |
+| Offline Full | 306,924,788 | `094b57ff1278a18b37d46225ca65fd00407261c86d92d5d020cfb7ad6314b717` |
+| Portable ZIP | 10,131,962 | `bca281c020b438be85d598aa4887334aa7c90b198463a9cb3deadfbd388dd5aa` |
 
-The complete `backend-rs/`, `frontend/` and `src-tauri/` trees and the root npm manifest and lockfile match the build source. The public repository maintains its own development guides and Windows CI. Its history begins with the [beta.8 source snapshot](https://github.com/chighladze/netrix-desktop/tree/v0.3.0-beta.8).
-
-The [Windows build guide](docs/build_instructions.md) covers both installers and the Portable ZIP. The [Windows release](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.13) records the upgrade, offline installation and two-machine transfer checks.
+See the [Windows build guide](docs/build_instructions.md) and [Portable backup recovery test](docs/TESTING.md#portable-backup-recovery). Save an encrypted backup before testing an upgrade.
 
 The public source workflow scans with Gitleaks 8.30.1. Its fixture-specific
 exceptions cover upstream russh test keys, the RFC 6455 example WebSocket nonce
