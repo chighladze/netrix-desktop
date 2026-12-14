@@ -33,7 +33,7 @@ and starts the Vite frontend and Tauri shell. Running
 the frontend alone does not provide desktop IPC or a backend workspace.
 
 To reproduce a released version, check out its public tag before installing dependencies.
-For beta.13, use `git switch --detach v0.3.0-beta.13`.
+For beta.14, use `git switch --detach v0.3.0-beta.14`.
 
 A release build keeps the installed identifier `com.netrix.app`. Test an
 installer on a disposable Windows account. See [CUSTOMIZATION.md](CUSTOMIZATION.md)
@@ -92,8 +92,10 @@ The [sidecar lifecycle checks](TESTING.md#sidecar-lifecycle) cover immediate res
 when Windows denies Job Object assignment. To verify offline WebView2 recovery,
 start with a disposable VM where the runtime is absent and disconnect the network
 before installing. Record the Windows edition, runtime version and observed result.
-The release notes record which Windows installations and Portable transfers were
-verified. [Windows beta.13](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.13)
+For the online path, start without WebView2, connect to the internet and run
+Lightweight. Verify the installed Microsoft runtime and reopen the workspace
+offline. See [beta.14 test results](../SOURCE_SNAPSHOT.md#windows-checks) and the
+[Windows prerelease](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.14).
 
 ## GitHub Actions
 

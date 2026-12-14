@@ -5,9 +5,9 @@ Keep connections, terminals, files, snippets and network maps on your computer.
 
 [![Netrix demo preview showing side-by-side terminal sessions](https://netrix-console.com/media/terminaltrove/netrix-preview.gif)](https://netrix-console.com/media/terminaltrove/netrix-preview.mp4)
 
-This branch contains the **beta.14 candidate**. The downloads below are the published **beta.13** packages.
+**Netrix Console 0.3.0-beta.14** is an unsigned Windows x64 prerelease. Export an encrypted backup before upgrading.
 
-**[Download Lightweight for Windows x64 (9.4 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/Netrix_0.3.0-beta.13_x64-lightweight-setup.exe)** · [Offline Full with WebView2 (305.5 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/Netrix_0.3.0-beta.13_x64-offline-full-setup.exe) · [Portable ZIP (10.0 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.13/Netrix_0.3.0-beta.13_x64-portable.zip)
+**[Download Lightweight for Windows x64 (9.2 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.14/Netrix_0.3.0-beta.14_x64-lightweight-setup.exe)** · [Offline Full with WebView2 (306.9 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.14/Netrix_0.3.0-beta.14_x64-offline-full-setup.exe) · [Portable ZIP (10.1 MB)](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.14/Netrix_0.3.0-beta.14_x64-portable.zip)
 
 [Watch the full 24-second demo](https://netrix-console.com/media/terminaltrove/netrix-preview.mp4) · [Website](https://netrix-console.com) · [Build from source](docs/build_instructions.md) · [Customize Netrix](docs/CUSTOMIZATION.md) · [Report a bug](https://github.com/chighladze/netrix-releases/issues/new?template=bug-report.yml)
 
@@ -21,9 +21,9 @@ This branch contains the **beta.14 candidate**. The downloads below are the publ
 
 Extract **Portable ZIP** to a writable local NTFS folder on a PC with WebView2 Evergreen installed and open `Netrix.exe`. To move your workspace, close Netrix and copy the entire folder, including `Netrix.portable` and `Data`. Use the same master password on the next PC.
 
-The Netrix executables and installers are unsigned. The [Windows release](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.13) lists the checksums and test results for all three downloads.
+The Netrix executables and installers are unsigned. Windows may display an unknown-publisher warning. See the [release notes](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.14) and [SHA-256 checksums](https://github.com/chighladze/netrix-releases/releases/download/v0.3.0-beta.14/installer-hashes.sha256).
 
-GitHub’s **Source code** archives contain the project files for building Netrix. The ready-to-run archive is named `Netrix_0.3.0-beta.13_x64-portable.zip`.
+GitHub’s **Source code** archives contain the project files for building Netrix. The ready-to-run archive is named `Netrix_0.3.0-beta.14_x64-portable.zip`.
 
 ## Build your own version
 
@@ -77,7 +77,7 @@ publish an official release or provide a publisher signature.
 
 ## Version and license
 
-This snapshot contains the application code, assets and lockfiles for the unsigned beta.14 candidate. See the [beta.13 tag](https://github.com/chighladze/netrix-desktop/tree/v0.3.0-beta.13) for the matching published source. [Source and release provenance](SOURCE_SNAPSHOT.md).
+The [beta.14 tag](https://github.com/chighladze/netrix-desktop/tree/v0.3.0-beta.14) contains the application code, assets and lockfiles for this prerelease. See [source and release provenance](SOURCE_SNAPSHOT.md).
 
 Netrix is licensed under [MIT](LICENSE). You may use, modify and redistribute it
 under that license, retaining its notice. Third-party dependencies retain their

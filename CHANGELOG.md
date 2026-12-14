@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-## [0.3.0-beta.14] — candidate
+## [0.3.0-beta.14](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.14)
 
 - Restoring a backup blocks stale workspace actions after database replacement. A local preference failure offers a reload without repeating the restore.
 - SFTP downloads show local saving and failures independently of server progress. Retry a failed file by choosing a destination again.
