@@ -179,6 +179,41 @@ describe("TerminalSessionController", () => {
     controller.dispose();
   });
 
+  it.each([
+    ["ssh_auth_rejected", false], ["ssh_host_key_changed", false],
+    ["ssh_pty_denied", false], ["ssh_mac_mismatch", false], ["ssh_cooldown", false],
+    ["tcp_refused", true],
+  ] as const)("respects the backend retry decision for %s", async (code, retryable) => {
+    vi.useFakeTimers();
+    const controller = new TerminalSessionController("retry", { host, settings: { autoReconnect: true } });
+    await controller.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    socket.message("__JSON__" + JSON.stringify({ type: "error", message: "Failure", code, retryable }));
+    expect(controller.getSnapshot().errorCode).toBe(code);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(FakeWebSocket.instances).toHaveLength(retryable ? 2 : 1);
+    if (retryable) expect(controller.getSnapshot().errorCode).toBeNull();
+    controller.dispose();
+  });
+
+  it("leaves an SSH key exchange mismatch visible until a manual retry", async () => {
+    vi.useFakeTimers();
+    const controller = new TerminalSessionController("kex", { host, settings: { autoReconnect: true } });
+    await controller.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    const message = "Connection failed: No common SSH key exchange algorithm. Server offered diffie-hellman-group14-sha1";
+    socket.message("__JSON__" + JSON.stringify({ type: "error", message }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(controller.getSnapshot()).toMatchObject({ status: "error", errorMessage: message });
+    controller.reconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    controller.dispose();
+  });
+
   it("cancels a pending reconnect when settings disable it while the renderer is detached", async () => {
     vi.useFakeTimers();
     const controller = new TerminalSessionController("hidden-retry", { host, settings: { autoReconnect: true } });
@@ -273,7 +308,7 @@ describe("TerminalSessionController", () => {
     const socket = FakeWebSocket.instances[0];
     socket.open();
     socket.message("__JSON__" + JSON.stringify({ type: "connect", session_id: 41, connection: host }));
-    const printed = 'Привет 🌍 __JSON__{"type":"error","message":"remote text"}';
+    const printed = '\u041f\u0440\u0438\u0432\u0435\u0442 🌍 __JSON__{"type":"error","message":"remote text"}';
     for (const byte of new TextEncoder().encode(printed)) {
       socket.message(Uint8Array.of(byte).buffer);
     }

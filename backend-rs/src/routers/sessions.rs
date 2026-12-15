@@ -17,7 +17,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::Host;
 use crate::ssh::manager::{SessionEvent, SessionHandle, SessionReplay};
 use crate::ssh::saved_host;
-use crate::ssh::SessionManager;
+use crate::ssh::{SessionManager, MAX_CONNECT_ERROR_CHARS};
 use futures::future::BoxFuture;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use std::time::Duration;
@@ -228,7 +228,7 @@ fn user_facing_connect_error(raw: &str) -> String {
 
     let lower = normalized.to_ascii_lowercase();
     if lower.contains("host key mismatch") {
-        return "SSH host key mismatch detected. Host key may have changed. Remove the stale key entry and reconnect.".into();
+        return "SSH host key mismatch detected. Verify the host fingerprint with its administrator before reconnecting.".into();
     }
     if lower.contains("authentication failed") {
         return "Authentication failed. Verify username, password/private key, and passphrase."
@@ -239,8 +239,7 @@ fn user_facing_connect_error(raw: &str) -> String {
             .into();
     }
     if lower.contains("timed out") {
-        return "Connection timed out. Host is reachable but SSH port may be blocked or filtered."
-            .into();
+        return "Connection timed out. Check the address, network and port.".into();
     }
     if lower.contains("no route to host")
         || lower.contains("network route")
@@ -253,8 +252,12 @@ fn user_facing_connect_error(raw: &str) -> String {
         return "Connection temporarily blocked after repeated failures. Wait and retry.".into();
     }
 
-    if normalized.chars().count() > 220 {
-        format!("{}...", normalized.chars().take(220).collect::<String>())
+    if normalized.chars().count() > MAX_CONNECT_ERROR_CHARS {
+        let prefix = normalized
+            .chars()
+            .take(MAX_CONNECT_ERROR_CHARS)
+            .collect::<String>();
+        format!("{prefix}...")
     } else {
         normalized
     }
@@ -446,7 +449,7 @@ async fn run_ws_session(
     let input_revision = st.security.revision();
 
     let connect_result = {
-        let connection = st.sessions.connect(&handle);
+        let connection = st.sessions.connect_detailed(&handle);
         tokio::pin!(connection);
         loop {
             tokio::select! {
@@ -485,13 +488,19 @@ async fn run_ws_session(
         st.sessions.finish_client(&handle, true).await;
         return;
     };
-    if let Err(err_msg) = result {
-        send_ws_error_and_close(
-            ws,
-            &format!("Connection failed: {}", user_facing_connect_error(&err_msg)),
-            false,
-        )
-        .await;
+    if let Err(failure) = result {
+        let message = if failure.code == "session_failed" {
+            user_facing_connect_error(&failure.detail)
+        } else {
+            failure.detail
+        };
+        let payload = serde_json::json!({
+            "type": "error", "message": format!("Connection failed: {message}"),
+            "code": failure.code, "stage": failure.stage, "retryable": failure.retryable,
+            "vault_locked": false,
+        });
+        let _ = send_frame(ws, Message::Text(format!("__JSON__{payload}").into())).await;
+        let _ = send_frame(ws, Message::Close(None)).await;
         info!("[WS {session_id}] connection failed");
         st.sessions.finish_client(&handle, true).await;
         return;
@@ -995,7 +1004,7 @@ mod tests {
         );
         assert_eq!(
             user_facing_connect_error("Timed out connecting to 10.0.0.10:22 after 5 seconds"),
-            "Connection timed out. Host is reachable but SSH port may be blocked or filtered."
+            "Connection timed out. Check the address, network and port."
         );
         assert_eq!(
             user_facing_connect_error("Network route to 10.0.0.10:22 is unreachable"),
@@ -1007,10 +1016,10 @@ mod tests {
     fn unicode_error_truncation_uses_character_boundaries() {
         let boundary = format!("{}€", "a".repeat(219));
         assert_eq!(user_facing_connect_error(&boundary), boundary);
-        let long = "界".repeat(300);
+        let long = "\u{754c}".repeat(300);
         assert_eq!(
             user_facing_connect_error(&long),
-            format!("{}...", "界".repeat(220))
+            format!("{}...", "\u{754c}".repeat(220))
         );
     }
 

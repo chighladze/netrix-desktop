@@ -8,6 +8,9 @@ use tokio::time::{timeout, Instant};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::ssh::sftp_transfers::{Transfer, TransferRegistry};
+use crate::ssh::{
+    authentication::authenticate, failure::ConnectionFailure, negotiation::preferred_algorithms,
+};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const IDLE_TTL: Duration = Duration::from_secs(60);
@@ -220,7 +223,8 @@ impl SftpManager {
     async fn acquire(&self, target: &SftpProbeTarget) -> Result<Lease, SftpProbeError> {
         let setup_timeout = target.connect_timeout_secs.clamp(5, 120);
         let scope = self.pool.state.lock().await.scope(target.host_id);
-        let prepare = timeout(Duration::from_secs(setup_timeout), async {
+        let mut stage = "sftp_queue";
+        let prepare = async {
             let slot = self
                 .pool
                 .slots
@@ -242,7 +246,7 @@ impl SftpManager {
                 {
                     entry.connection
                 }
-                _ => self.connect(target).await?,
+                _ => self.connect(target, &mut stage).await?,
             };
             Ok(Lease {
                 connection,
@@ -252,20 +256,23 @@ impl SftpManager {
                 scope: scope.clone(),
                 _slot: slot,
             })
-        });
-        tokio::select! {
+        };
+        let outcome = tokio::select! {
             biased;
-            _ = scope.cancelled() => Err(SftpProbeError::Connect("SFTP host was disconnected before setup completed".into())),
-            result = prepare => result.map_err(|_| {
-                SftpProbeError::Connect(format!(
-                    "SSH authentication / SFTP setup timed out after {setup_timeout} seconds"
-                ))
-            })?,
-        }
+            _ = scope.cancelled() => return Err(SftpProbeError::Connect("SFTP host was disconnected before setup completed".into())),
+            result = timeout(Duration::from_secs(setup_timeout), prepare) => result,
+        };
+        outcome.map_err(|_| ConnectionFailure::timeout(stage))?
     }
 
-    async fn connect(&self, target: &SftpProbeTarget) -> Result<Connection, SftpProbeError> {
+    async fn connect(
+        &self,
+        target: &SftpProbeTarget,
+        stage: &mut &'static str,
+    ) -> Result<Connection, SftpProbeError> {
+        *stage = "handshake";
         let config = Arc::new(client::Config {
+            preferred: preferred_algorithms(),
             inactivity_timeout: Some(Duration::from_secs(60)),
             keepalive_interval: Some(Duration::from_secs(10)),
             keepalive_max: 3,
@@ -285,37 +292,32 @@ impl SftpManager {
         {
             Ok(handle) => handle,
             Err(error) => {
-                match handler.key_result.lock().await.as_ref() {
-                    Some(HostKeyResult::Mismatch { .. }) => {
-                        return Err(SftpProbeError::HostKeyMismatch)
-                    }
-                    Some(HostKeyResult::StorageError { message }) => {
-                        return Err(SftpProbeError::Connect(message.clone()))
-                    }
-                    _ => {}
-                }
-                return Err(SftpProbeError::Connect(error.to_string()));
+                return Err(ConnectionFailure::handshake(
+                    &error,
+                    handler.key_result.lock().await.as_ref(),
+                )
+                .into());
             }
         };
         let mut handle = DisconnectOnDrop(Some(handle), self.pool.workers.clone());
         let Some(ssh) = handle.0.as_mut() else {
             return Err(SftpProbeError::Connect("SSH connection closed".into()));
         };
-        if !authenticate(
+        *stage = "authentication";
+        authenticate(
             ssh,
             &target.username,
             target.password.as_deref(),
             target.private_key.as_deref(),
             target.passphrase.as_deref(),
         )
-        .await
-        {
-            return Err(SftpProbeError::AuthFailed);
-        }
+        .await?;
+        *stage = "channel";
         let mut channel = ssh
             .channel_open_session()
             .await
             .map_err(|error| SftpProbeError::Probe(format!("channel open: {error}")))?;
+        *stage = "sftp";
         channel
             .request_subsystem(true, "sftp")
             .await
@@ -490,7 +492,11 @@ impl SftpManager {
                     if attempt > 0 {
                         tokio::time::sleep(Duration::from_millis(100 * (1 << attempt))).await;
                     }
-                    let mut cleanup = self.connect(&target).await.map_err(|e| e.to_string())?;
+                    let mut stage = "handshake";
+                    let mut cleanup = self
+                        .connect(&target, &mut stage)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     let result = cleanup.client.remove_if_exists(&temporary).await;
                     drop(cleanup);
                     match result {

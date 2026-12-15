@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.3.0-beta.15] - candidate
+
+### Fixed
+
+- SSH terminals, Quick Connect, file transfers, exec and tunnels can negotiate ECDH with NIST P-256, P-384 and P-521. Existing key exchange preferences remain first.
+- Connection errors identify the failed step and show relevant server algorithm names. A changed host key, a rejected password and a missing interactive login method have distinct explanations.
+- A rejected password no longer triggers an empty password attempt. Permanent SSH failures stop automatic reconnect. Transient failures on one SSH port leave other ports available.
+- Terminals wait for the server to accept both the PTY and shell before reporting a connection. Output received during setup is preserved.
+
 ## [0.3.0-beta.14](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.14)
 
 - Restoring a backup blocks stale workspace actions after database replacement. A local preference failure offers a reload without repeating the restore.

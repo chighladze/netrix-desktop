@@ -25,6 +25,19 @@ describe("connection status panel", () => {
     expect(screen.getByLabelText("0s elapsed")).toBeDefined();
   });
 
+  it.each([
+    ["ssh_host_key_algorithm_mismatch", "SSH host key algorithm unavailable"],
+    ["ssh_host_key_changed", "Host identity needs attention"],
+    ["ssh_cipher_mismatch", "SSH encryption unavailable"],
+    ["ssh_mac_mismatch", "SSH integrity check unavailable"],
+    ["ssh_auth_interactive", "Interactive login required"],
+    ["ssh_shell_denied", "Shell request refused"],
+    ["ssh_pty_denied", "Terminal request refused"],
+  ])("uses the stable code %s before message text", (errorCode, title) => {
+    render(<ConnectionStatusPanel {...props} status="error" errorCode={errorCode} errorMessage="Authentication failed" />);
+    expect(screen.getByRole("heading", { name: title })).toBeDefined();
+  });
+
   it("retains full errors and copies details only on request", async () => {
     const error = `SSH handshake failed: ${"long diagnostic message ".repeat(30)}last detail`;
     const { container } = render(<ConnectionStatusPanel {...props} status="error" errorMessage={error} />);
@@ -37,6 +50,17 @@ describe("connection status panel", () => {
     expect(copyTextWithAutoClear).toHaveBeenCalledWith(error);
     fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     expect(props.onReconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'Connection failed: SSH handshake failed on db.example.test:22 (No common Kex algorithm - ours: ["mlkem768x25519-sha256"...',
+    "Connection failed: No common SSH key exchange algorithm. Server offered diffie-hellman-group14-sha1",
+  ])("explains incompatible SSH key exchange before login for %s", (error) => {
+    render(<ConnectionStatusPanel {...props} status="error" errorMessage={error} />);
+    expect(screen.getByRole("heading", { name: "SSH key exchange failed" })).toBeDefined();
+    expect(screen.getByText(/before login/)).toBeDefined();
+    expect(screen.getByText(/enabled key exchange methods/)).toBeDefined();
+    expect(connectionFeedback({ ...host, connection_type: "telnet" }, "error", error, false, false).title).toBe("Couldn’t connect");
   });
 
   it("keeps a failed cancellation actionable and waits for confirmed closure", async () => {

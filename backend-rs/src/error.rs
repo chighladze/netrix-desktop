@@ -8,6 +8,8 @@ use crate::vault::VaultError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    #[error(transparent)]
+    Ssh(#[from] crate::ssh::failure::ConnectionFailure),
     #[error("Netrix is locked. Enter the master password to continue.")]
     Locked,
     #[error("not found: {0}")]
@@ -38,6 +40,18 @@ pub enum AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, detail) = match &self {
+            AppError::Ssh(failure) => {
+                let status = match failure.stage {
+                    "identity" => StatusCode::CONFLICT,
+                    "authentication" if failure.code != "connection_timeout" => {
+                        StatusCode::UNAUTHORIZED
+                    }
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                return (status, Json(json!({
+                    "detail":failure.detail, "code":failure.code, "stage":failure.stage, "retryable":failure.retryable
+                }))).into_response();
+            }
             AppError::Locked => (StatusCode::LOCKED, self.to_string()),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),

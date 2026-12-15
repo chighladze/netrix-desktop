@@ -21,6 +21,13 @@ use tracing::{debug, info, warn};
 use crate::ssh::known_hosts::{HostKeyResult, KnownHostsStore};
 use crate::ssh::local_pty::{self, LocalPtySession};
 use crate::ssh::telnet::{TelnetClient, TelnetWriter};
+use crate::ssh::{
+    authentication::authenticate,
+    breaker::{CircuitBreaker, Endpoint},
+    failure::{within, ConnectionFailure as Failure},
+    negotiation::preferred_algorithms,
+    shell,
+};
 
 const SESSION_HISTORY_BYTES: usize = 2 * 1024 * 1024;
 const SESSION_HISTORY_CHUNKS: usize = 2048;
@@ -58,48 +65,6 @@ pub enum SessionState {
     Closing,
     Closed,
     Failed,
-}
-
-// ─── Circuit breaker ────────────────────────────────────────────────
-
-struct CircuitBreaker {
-    failures: HashMap<String, u32>,
-    last_failure: HashMap<String, Instant>,
-    threshold: u32,
-    recovery: Duration,
-}
-
-impl CircuitBreaker {
-    fn new() -> Self {
-        Self {
-            failures: HashMap::new(),
-            last_failure: HashMap::new(),
-            threshold: 3,
-            recovery: Duration::from_secs(300),
-        }
-    }
-
-    fn is_blocked(&self, host: &str) -> bool {
-        if let Some(&count) = self.failures.get(host) {
-            if count >= self.threshold {
-                if let Some(&ts) = self.last_failure.get(host) {
-                    return ts.elapsed() < self.recovery;
-                }
-            }
-        }
-        false
-    }
-
-    fn report_failure(&mut self, host: &str) {
-        let count = self.failures.entry(host.to_string()).or_insert(0);
-        *count += 1;
-        self.last_failure.insert(host.to_string(), Instant::now());
-        warn!("[Breaker] {host} failure count: {count}");
-    }
-
-    fn report_success(&mut self, host: &str) {
-        self.failures.remove(host);
-    }
 }
 
 // ─── Connection kind ────────────────────────────────────────────────
@@ -309,6 +274,7 @@ impl SessionManager {
         let host = target["hostname"].as_str().unwrap_or("");
         let port = target["port"].as_u64().unwrap_or(22) as u16;
         let config = Arc::new(client::Config {
+            preferred: preferred_algorithms(),
             keepalive_interval: Some(Duration::from_secs(10)),
             keepalive_max: 3,
             ..Default::default()
@@ -316,18 +282,17 @@ impl SessionManager {
         let handler = SshHandler::new(known_hosts, host.to_string(), port);
         let connecting = tokio::time::timeout(
             Duration::from_secs(20),
-            client::connect(config, (host, port), handler),
+            connect_auxiliary(config, host, port, handler),
         );
         let mut connection = tokio::select! {
             biased;
             _ = cancelled.cancelled() => return Err("Tunnel start cancelled".into()),
             result = connecting => result,
         }
-        .map_err(|_| "SSH connection timed out".to_string())?
-        .map_err(|e| format!("SSH connection failed: {e}"))?;
+        .map_err(|_| Failure::timeout("handshake").detail)??;
         let authenticating = tokio::time::timeout(
             Duration::from_secs(20),
-            Self::authenticate(
+            authenticate(
                 &mut connection,
                 target["username"].as_str().unwrap_or(""),
                 target["password"].as_str(),
@@ -335,27 +300,14 @@ impl SessionManager {
                 target["passphrase"].as_str(),
             ),
         );
-        let authenticated = tokio::select! {
+        tokio::select! {
             biased;
-            _ = cancelled.cancelled() => false,
-            result = authenticating => result.unwrap_or(false),
-        };
-        if !authenticated || cancelled.is_cancelled() {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                connection.disconnect(
-                    russh::Disconnect::ByApplication,
-                    "authentication failed",
-                    "",
-                ),
-            )
-            .await;
-            return Err(if cancelled.is_cancelled() {
-                "Tunnel start cancelled"
-            } else {
-                "SSH authentication failed"
-            }
-            .into());
+            _ = cancelled.cancelled() => return Err("Tunnel start cancelled".into()),
+            result = authenticating => result.map_err(|_| Failure::timeout("authentication").detail)?
+                .map_err(|failure| failure.detail)?,
+        }
+        if cancelled.is_cancelled() {
+            return Err("Tunnel start cancelled".into());
         }
         Ok(connection)
     }
@@ -379,7 +331,7 @@ impl SessionManager {
                 workspace_gate: Arc::new(RwLock::new(())),
                 tunnels: super::tunnels::TunnelManager::default(),
                 sessions: RwLock::new(HashMap::new()),
-                breaker: Mutex::new(CircuitBreaker::new()),
+                breaker: Mutex::new(CircuitBreaker::default()),
                 known_hosts,
                 stop,
                 sockets: TaskTracker::new(),
@@ -532,16 +484,14 @@ impl SessionManager {
 
     // ── SSH connect ─────────────────────────────────────────────────
 
-    async fn connect_ssh(&self, handle: &SessionHandle) -> Result<(), String> {
+    async fn connect_ssh(&self, handle: &SessionHandle) -> Result<(), Failure> {
         let (
-            id,
             hostname,
             port,
             username,
             password,
             private_key,
             passphrase,
-            _known_hosts_policy,
             cols,
             rows,
             term,
@@ -551,7 +501,6 @@ impl SessionManager {
             let s = handle.read().await;
             let hi = &s.host_info;
             (
-                s.id,
                 hi["hostname"].as_str().unwrap_or("").to_string(),
                 hi["port"].as_i64().unwrap_or(22) as u16,
                 hi.get("username")
@@ -567,7 +516,6 @@ impl SessionManager {
                 hi.get("passphrase")
                     .and_then(|v| v.as_str())
                     .map(String::from),
-                crate::config::SETTINGS.ssh_known_hosts_policy.clone(),
                 hi.get("cols").and_then(|v| v.as_u64()).unwrap_or(80) as u32,
                 hi.get("rows").and_then(|v| v.as_u64()).unwrap_or(24) as u32,
                 hi.get("term")
@@ -590,20 +538,23 @@ impl SessionManager {
             return Ok(());
         }
 
-        // Circuit breaker.
+        let endpoint = Endpoint::direct_ssh(&hostname, port);
+        if let Some(seconds) = self
+            .inner
+            .breaker
+            .lock()
+            .await
+            .remaining(&endpoint, Instant::now())
         {
-            let breaker = self.inner.breaker.lock().await;
-            if breaker.is_blocked(&hostname) {
-                let mut s = handle.write().await;
-                s.set_state(SessionState::Failed);
-                return Err(format!("Host {hostname} is circuit-breaker blocked"));
-            }
+            return Err(Failure::stop(
+                "ssh_cooldown",
+                "tcp",
+                format!(
+                "Repeated connection failures on this SSH port. Try again in {seconds} seconds."
+            ),
+            ));
         }
-
-        {
-            let mut s = handle.write().await;
-            s.set_state(SessionState::Connecting);
-        }
+        handle.write().await.set_state(SessionState::Connecting);
 
         // Build russh config.
         let keepalive_interval = if keepalive_interval_secs == 0 {
@@ -613,6 +564,7 @@ impl SessionManager {
         };
 
         let config = Arc::new(client::Config {
+            preferred: preferred_algorithms(),
             inactivity_timeout: None,
             keepalive_interval,
             keepalive_max: 3,
@@ -620,167 +572,129 @@ impl SessionManager {
         });
 
         let sh = SshHandler::new(self.inner.known_hosts.clone(), hostname.clone(), port);
-        let mut backoff = Duration::from_secs(1);
-        let max_retries = 3u32;
-        let mut last_error: Option<String> = None;
-
-        for attempt in 1..=max_retries {
-            info!("[Session {id}] SSH connect attempt {attempt}/{max_retries}");
-
-            // Clear previous server-key result before each attempt.
-            *sh.key_result.lock().await = None;
-
-            match tokio::time::timeout(Duration::from_secs(connect_timeout_secs), async {
-                let socket = tokio::net::TcpStream::connect((hostname.as_str(), port)).await?;
-                if config.nodelay {
-                    let _ = socket.set_nodelay(true);
-                }
-                let socket = socket.into_std()?;
-                let transport = TransportShutdown(socket.try_clone()?);
-                let socket = tokio::net::TcpStream::from_std(socket)?;
-                let connection = client::connect_stream(config.clone(), socket, sh.clone()).await?;
-                Ok::<_, anyhow::Error>((connection, transport))
-            })
-            .await
-            {
-                Ok(Ok((mut handle_ssh, transport))) => {
-                    // Authenticate.
-                    let auth_ok = Self::authenticate(
-                        &mut handle_ssh,
-                        &username,
-                        password.as_deref(),
-                        private_key.as_deref(),
-                        passphrase.as_deref(),
-                    )
-                    .await;
-
-                    if !auth_ok {
-                        self.inner.breaker.lock().await.report_failure(&hostname);
-                        let mut s = handle.write().await;
-                        s.set_state(SessionState::Failed);
-                        return Err(format!(
-                            "Authentication failed for user '{}' on {}:{}",
-                            username, hostname, port
-                        ));
-                    }
-
-                    // Open a PTY channel.
-                    let channel = handle_ssh
-                        .channel_open_session()
-                        .await
-                        .map_err(|e| format!("channel open: {e}"))?;
-
-                    let channel_id = channel.id();
-
-                    channel
-                        .request_pty(false, &term, cols, rows, 0, 0, &[])
-                        .await
-                        .map_err(|e| format!("pty request: {e}"))?;
-
-                    channel
-                        .request_shell(false)
-                        .await
-                        .map_err(|e| format!("shell request: {e}"))?;
-
-                    // Split the channel: read-half for background reader, write-half for resize.
-                    let (mut read_half, write_half) = channel.split();
-                    let channel_writer = Arc::new(Mutex::new(write_half));
-                    let h2 = handle.clone();
-                    // Publish the connection before the reader can report EOF.
-                    let mut session = handle.write().await;
-                    let read_task = tokio::spawn(async move {
-                        let mut reader = read_half.make_reader();
-                        let mut buf = vec![0u8; 16384];
-                        let end_reason = loop {
-                            match reader.read(&mut buf).await {
-                                Ok(0) => break "SSH channel reached EOF. The remote shell or SSH server closed the session.".to_string(),
-                                Ok(n) => {
-                                    let data = buf[..n].to_vec();
-                                    {
-                                        let mut s = h2.write().await;
-                                        s.broadcast(data);
-                                    }
-                                }
-                                Err(e) => {
-                                    break format!("SSH channel read failed: {e}");
-                                }
-                            }
-                        };
-                        SessionManager::mark_transport_ended(&h2, "SSH", &end_reason).await;
-                    });
-
-                    {
-                        let s = &mut *session;
-                        s.conn = Some(Connection::Ssh {
-                            handle: handle_ssh,
-                            channel_id,
-                            channel_writer,
-                            transport,
-                        });
-                        s.read_task = Some(read_task);
-                        s.set_state(SessionState::Active);
-                    }
-                    drop(session);
-
-                    self.inner.breaker.lock().await.report_success(&hostname);
-                    return Ok(());
-                }
-                Ok(Err(e)) => {
-                    let connect_err = e.to_string();
-                    warn!("[Session {id}] attempt {attempt} failed: {connect_err}");
-
-                    let key_result = sh.key_result.lock().await.clone();
-                    if let Some(HostKeyResult::Mismatch { .. }) = key_result {
-                        self.inner.breaker.lock().await.report_failure(&hostname);
-                        let mut s = handle.write().await;
-                        s.set_state(SessionState::Failed);
-                        return Err(format!(
-                            "SSH host key mismatch for {}:{} (possible key rotation or MITM). Remove stale host key entry and reconnect.",
-                            hostname, port
-                        ));
-                    }
-                    if let Some(HostKeyResult::StorageError { message }) = key_result {
-                        handle.write().await.set_state(SessionState::Failed);
-                        return Err(format!("SSH host-key verification failed: {message}"));
-                    }
-
-                    let lower = connect_err.to_ascii_lowercase();
-                    last_error = Some(if lower.contains("connection refused") {
-                        format!("TCP connection refused by {}:{}", hostname, port)
-                    } else if lower.contains("no route to host")
-                        || lower.contains("network is unreachable")
-                    {
-                        format!("Network route to {}:{} is unreachable", hostname, port)
-                    } else {
-                        format!(
-                            "SSH handshake failed on {}:{} ({connect_err})",
-                            hostname, port
-                        )
-                    });
-                }
-                Err(_) => {
-                    warn!("[Session {id}] attempt {attempt} timed out");
-                    last_error = Some(format!(
-                        "Timed out connecting to {}:{} after {} seconds",
-                        hostname, port, connect_timeout_secs
-                    ));
-                }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(connect_timeout_secs);
+        // One network attempt per request. Only the controller schedules a retry.
+        let transport_result = async {
+            let addresses = within(
+                deadline,
+                "dns",
+                tokio::net::lookup_host((hostname.as_str(), port)),
+            )
+            .await?
+            .map_err(|_| {
+                Failure::stop(
+                    "dns_failed",
+                    "dns",
+                    "Could not resolve the SSH host address.",
+                )
+            })?;
+            let socket = within(
+                deadline,
+                "tcp",
+                tokio::net::TcpStream::connect(addresses.collect::<Vec<_>>().as_slice()),
+            )
+            .await?
+            .map_err(|e| Failure::network(&e))?;
+            if config.nodelay {
+                let _ = socket.set_nodelay(true);
             }
-
-            if attempt < max_retries {
-                tokio::time::sleep(backoff).await;
-                backoff *= 2;
+            let socket = socket.into_std().map_err(|e| Failure::network(&e))?;
+            let transport =
+                TransportShutdown(socket.try_clone().map_err(|e| Failure::network(&e))?);
+            let socket =
+                tokio::net::TcpStream::from_std(socket).map_err(|e| Failure::network(&e))?;
+            let result = within(
+                deadline,
+                "handshake",
+                client::connect_stream(config, socket, sh.clone()),
+            )
+            .await?;
+            match result {
+                Ok(connection) => Ok((connection, transport)),
+                Err(error) => Err(Failure::handshake(
+                    &error,
+                    sh.key_result.lock().await.as_ref(),
+                )),
             }
         }
-
-        self.inner.breaker.lock().await.report_failure(&hostname);
-        let mut s = handle.write().await;
-        s.set_state(SessionState::Failed);
-        if let Some(reason) = last_error {
-            Err(format!("{reason} (after {max_retries} attempts)"))
-        } else {
-            Err("SSH connection failed after retries".into())
+        .await;
+        let (mut handle_ssh, transport) = match transport_result {
+            Ok(connection) => {
+                self.inner.breaker.lock().await.report_success(&endpoint);
+                connection
+            }
+            Err(error) => {
+                if error.retryable {
+                    self.inner
+                        .breaker
+                        .lock()
+                        .await
+                        .report_failure(endpoint, Instant::now());
+                }
+                return Err(error);
+            }
+        };
+        within(
+            deadline,
+            "authentication",
+            authenticate(
+                &mut handle_ssh,
+                &username,
+                password.as_deref(),
+                private_key.as_deref(),
+                passphrase.as_deref(),
+            ),
+        )
+        .await??;
+        let mut channel = within(deadline, "channel", handle_ssh.channel_open_session())
+            .await?
+            .map_err(|_| {
+                Failure::stop(
+                    "ssh_channel_denied",
+                    "channel",
+                    "SSH login succeeded but the server could not open a session channel.",
+                )
+            })?;
+        let channel_id = channel.id();
+        let early = shell::start(&mut channel, &term, cols, rows, deadline).await?;
+        // Split the channel: read-half for background reader, write-half for resize.
+        let (mut read_half, write_half) = channel.split();
+        let channel_writer = Arc::new(Mutex::new(write_half));
+        let h2 = handle.clone();
+        // Publish the connection before the reader can report EOF.
+        let mut session = handle.write().await;
+        if !early.is_empty() {
+            session.broadcast(early);
         }
+        let read_task = tokio::spawn(async move {
+            let mut reader = read_half.make_reader();
+            let mut buf = vec![0u8; 16384];
+            let end_reason = loop {
+                match reader.read(&mut buf).await {
+                    Ok(0) => {
+                        break "SSH channel reached EOF. The remote shell or SSH server closed the session.".to_string();
+                    }
+                    Ok(n) => h2.write().await.broadcast(buf[..n].to_vec()),
+                    Err(e) => break format!("SSH channel read failed: {e}"),
+                }
+            };
+            SessionManager::mark_transport_ended(&h2, "SSH", &end_reason).await;
+        });
+
+        {
+            let s = &mut *session;
+            s.conn = Some(Connection::Ssh {
+                handle: handle_ssh,
+                channel_id,
+                channel_writer,
+                transport,
+            });
+            s.read_task = Some(read_task);
+            s.set_state(SessionState::Active);
+        }
+        drop(session);
+
+        Ok(())
     }
 
     /// Execute without allocating an interactive shell or a session-map entry.
@@ -794,6 +708,7 @@ impl SessionManager {
         let port = target["port"].as_u64().unwrap_or(22) as u16;
         let username = target["username"].as_str().unwrap_or("");
         let config = Arc::new(client::Config {
+            preferred: preferred_algorithms(),
             inactivity_timeout: Some(Duration::from_secs(60)),
             keepalive_interval: Some(Duration::from_secs(10)),
             ..Default::default()
@@ -801,14 +716,13 @@ impl SessionManager {
         let handler = SshHandler::new(self.inner.known_hosts.clone(), hostname.to_string(), port);
         let mut connection = tokio::time::timeout(
             Duration::from_secs(20),
-            client::connect(config, (hostname, port), handler),
+            connect_auxiliary(config, hostname, port, handler),
         )
         .await
-        .map_err(|_| "SSH connection timed out".to_string())?
-        .map_err(|error| format!("SSH connection failed: {error}"))?;
-        let authenticated = tokio::time::timeout(
+        .map_err(|_| Failure::timeout("handshake").detail)??;
+        tokio::time::timeout(
             Duration::from_secs(20),
-            Self::authenticate(
+            authenticate(
                 &mut connection,
                 username,
                 target["password"].as_str(),
@@ -817,17 +731,8 @@ impl SessionManager {
             ),
         )
         .await
-        .unwrap_or(false);
-        if !authenticated {
-            let _ = connection
-                .disconnect(
-                    russh::Disconnect::ByApplication,
-                    "authentication failed",
-                    "",
-                )
-                .await;
-            return Err("SSH authentication failed".into());
-        }
+        .map_err(|_| Failure::timeout("authentication").detail)?
+        .map_err(|failure| failure.detail)?;
         let mut output = super::command::CommandOutput::default();
         let operation = tokio::time::timeout(Duration::from_secs(30), async {
             let mut channel = connection
@@ -861,84 +766,6 @@ impl SessionManager {
         Ok(output)
     }
 
-    async fn authenticate(
-        handle: &mut client::Handle<SshHandler>,
-        username: &str,
-        password: Option<&str>,
-        private_key: Option<&str>,
-        passphrase: Option<&str>,
-    ) -> bool {
-        use russh::client::AuthResult;
-
-        // 1. Try private-key authentication first (preferred).
-        if let Some(key_data) = private_key {
-            match Self::try_key_auth(handle, username, key_data, passphrase).await {
-                Ok(true) => return true,
-                Ok(false) => {
-                    info!("[Auth] key auth rejected for {username}, trying password…");
-                }
-                Err(e) => {
-                    warn!("[Auth] key auth error for {username}: {e}");
-                }
-            }
-        }
-
-        // 2. Try password auth.
-        if let Some(pw) = password {
-            match handle.authenticate_password(username, pw).await {
-                Ok(AuthResult::Success) => return true,
-                Ok(_) => {}
-                Err(e) => {
-                    warn!("[Auth] password auth error: {e}");
-                }
-            }
-        }
-
-        // 3. Try "none" auth (some servers accept it).
-        matches!(
-            handle.authenticate_password(username, "").await,
-            Ok(AuthResult::Success)
-        )
-    }
-
-    /// Attempt public-key authentication with an SSH private key (PEM/OpenSSH format).
-    async fn try_key_auth(
-        handle: &mut client::Handle<SshHandler>,
-        username: &str,
-        key_data: &str,
-        passphrase: Option<&str>,
-    ) -> Result<bool, String> {
-        use russh::client::AuthResult;
-        use russh::keys::PrivateKeyWithHashAlg;
-
-        // decode_secret_key handles both PEM and OpenSSH formats, with optional passphrase.
-        let key_pair = russh::keys::decode_secret_key(key_data, passphrase)
-            .map_err(|e| format!("decode key: {e}"))?;
-
-        let hash = if matches!(
-            key_pair.algorithm(),
-            russh::keys::ssh_key::Algorithm::Rsa { .. }
-        ) {
-            handle
-                .best_supported_rsa_hash()
-                .await
-                .map_err(|e| format!("RSA negotiation: {e}"))?
-                .flatten()
-        } else {
-            None
-        };
-        let key = PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash);
-
-        let auth_result = handle
-            .authenticate_publickey(username, key)
-            .await
-            .map_err(|e| format!("key auth: {e}"))?;
-
-        Ok(matches!(auth_result, AuthResult::Success))
-    }
-
-    // ── Telnet connect ──────────────────────────────────────────────
-
     async fn connect_telnet(&self, handle: &SessionHandle) -> Result<(), String> {
         let (_id, hostname, port, cols, rows, term) = {
             let s = handle.read().await;
@@ -958,15 +785,6 @@ impl SessionManager {
 
         if self.resume_existing_connection(handle).await {
             return Ok(());
-        }
-
-        {
-            let breaker = self.inner.breaker.lock().await;
-            if breaker.is_blocked(&hostname) {
-                let mut s = handle.write().await;
-                s.set_state(SessionState::Failed);
-                return Err(format!("Host {hostname} is circuit-breaker blocked"));
-            }
         }
 
         {
@@ -1021,7 +839,6 @@ impl SessionManager {
             s.set_state(SessionState::Active);
         }
         drop(session);
-        self.inner.breaker.lock().await.report_success(&hostname);
         Ok(())
     }
 
@@ -1105,12 +922,23 @@ impl SessionManager {
     }
 
     pub async fn connect(&self, handle: &SessionHandle) -> Result<(), String> {
+        self.connect_detailed(handle).await.map_err(|e| e.detail)
+    }
+
+    pub(crate) async fn connect_detailed(&self, handle: &SessionHandle) -> Result<(), Failure> {
+        let cancelled = || {
+            Failure::stop(
+                "session_cancelled",
+                "session",
+                "Session connection was cancelled",
+            )
+        };
         let connect_lock = handle.read().await.connect_lock.clone();
         let _connect_guard = connect_lock.lock().await;
         let registered_id = handle.read().await.id;
         if !self.owns_handle(registered_id, handle).await {
             Self::cleanup_handle(handle, registered_id).await;
-            return Err("Session connection was cancelled".into());
+            return Err(cancelled());
         }
         let (session_id, conn_type) = {
             let s = handle.read().await;
@@ -1125,20 +953,32 @@ impl SessionManager {
         };
 
         let mut result = tokio::time::timeout(CONNECTING_SESSION_TTL, async {
+            let legacy = |message: String| Failure {
+                retryable: true,
+                ..Failure::stop("session_failed", "session", message)
+            };
             match conn_type.as_str() {
-                "telnet" => self.connect_telnet(handle).await,
-                "serial" => self.connect_serial(handle).await,
-                "local" => self.connect_local(handle).await,
+                "telnet" => self.connect_telnet(handle).await.map_err(legacy),
+                "serial" => self.connect_serial(handle).await.map_err(legacy),
+                "local" => self.connect_local(handle).await.map_err(legacy),
                 _ => self.connect_ssh(handle).await,
             }
         })
         .await
-        .unwrap_or_else(|_| Err("Session connection timed out".into()));
+        .unwrap_or_else(|_| Err(Failure::timeout("session")));
 
+        if let Err(failure) = &result {
+            warn!(
+                code = failure.code,
+                stage = failure.stage,
+                "Session setup failed"
+            );
+            handle.write().await.set_state(SessionState::Failed);
+        }
         handle.write().await.scrub_credentials();
 
         if result.is_ok() && !self.owns_handle(session_id, handle).await {
-            result = Err("Session connection was cancelled".into());
+            result = Err(cancelled());
         }
 
         if result.is_err() && !self.cleanup_owned(session_id, handle).await {
@@ -2041,6 +1881,20 @@ impl Default for SessionManager {
     }
 }
 
+async fn connect_auxiliary(
+    config: Arc<client::Config>,
+    host: &str,
+    port: u16,
+    handler: SshHandler,
+) -> Result<client::Handle<SshHandler>, String> {
+    match client::connect(config, (host, port), handler.clone()).await {
+        Ok(handle) => Ok(handle),
+        Err(error) => {
+            Err(Failure::handshake(&error, handler.key_result.lock().await.as_ref()).detail)
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SshHandler {
     known_hosts: KnownHostsStore,
@@ -2108,12 +1962,8 @@ impl client::Handler for SshHandler {
                 );
                 true
             }
-            HostKeyResult::Mismatch { expected, got } => {
-                warn!(
-                    "[SSH] HOST KEY MISMATCH for {}:{} — expected {}, got {}. \
-                     Possible MITM attack! Connection REJECTED.",
-                    self.hostname, self.port, expected, got
-                );
+            HostKeyResult::Mismatch { .. } => {
+                warn!("SSH host key mismatch. Connection rejected.");
                 false
             }
             HostKeyResult::StorageError { message } => {

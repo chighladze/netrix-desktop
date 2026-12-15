@@ -739,7 +739,7 @@ async fn binary_data_survives_control_markers_unicode_detach_and_reattach() {
     let (mut remote, _) = listener.accept().await.unwrap();
     let sid = connected(&mut socket).await;
     let printed =
-        "Привет 🌍 __JSON__{\"type\":\"error\"}\0NETRIX_SESSION_TRANSPORT_ENDED\0text".as_bytes();
+        "\u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} 🌍 __JSON__{\"type\":\"error\"}\0NETRIX_SESSION_TRANSPORT_ENDED\0text".as_bytes();
     for byte in printed {
         remote.write_all(&[*byte]).await.unwrap();
     }
@@ -883,6 +883,8 @@ struct ExecServer {
     direct_channels: std::collections::HashSet<russh::ChannelId>,
     closed: Option<std::sync::Arc<tokio::sync::Notify>>,
     is_client: bool,
+    behavior: &'static str,
+    password_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Drop for ExecServer {
     fn drop(&mut self) {
@@ -943,6 +945,8 @@ impl russh::server::Handler for ExecServer {
         user: &str,
         password: &str,
     ) -> Result<russh::server::Auth, Self::Error> {
+        self.password_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(entered) = &self.auth_entered {
             entered.notify_one();
         }
@@ -964,11 +968,36 @@ impl russh::server::Handler for ExecServer {
         reply.accept().await;
         Ok(())
     }
+    async fn pty_request(
+        &mut self,
+        channel: russh::ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(russh::Pty, u32)],
+        session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        if self.behavior == "deny-pty" {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        session.channel_success(channel)?;
+        Ok(())
+    }
     async fn shell_request(
         &mut self,
         channel: russh::ChannelId,
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
+        if self.behavior == "deny-shell" {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        if self.behavior == "early-output" {
+            session.data(channel, b"early greeting".to_vec())?;
+        }
         session.channel_success(channel)?;
         Ok(())
     }
@@ -990,7 +1019,12 @@ impl russh::server::Handler for ExecServer {
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
-        session.data(channel, "Привет\n".as_bytes().to_vec())?;
+        session.data(
+            channel,
+            "\u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}\n"
+                .as_bytes()
+                .to_vec(),
+        )?;
         session.extended_data(channel, 1, b"diagnostic\n".to_vec())?;
         session.exit_status_request(channel, if command == b"fail" { 7 } else { 0 })?;
         session.eof(channel)?;
@@ -1000,27 +1034,94 @@ impl russh::server::Handler for ExecServer {
 }
 
 async fn start_ssh_server(server: ExecServer) -> (u16, tokio::task::JoinHandle<()>) {
-    let keypair = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[42; 32]);
-    let key = russh::keys::PrivateKey::new(keypair.into(), "loopback-test-only").unwrap();
-    start_ssh_server_with_key(server, key).await
+    start_ssh_server_with_config(server, ssh_server_config()).await
 }
 
-async fn start_ssh_server_with_key(
-    mut server: ExecServer,
-    key: russh::keys::PrivateKey,
-) -> (u16, tokio::task::JoinHandle<()>) {
-    use russh::server::Server as _;
-    let config = std::sync::Arc::new(russh::server::Config {
+fn ssh_server_config() -> russh::server::Config {
+    let keypair = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[42; 32]);
+    let key = russh::keys::PrivateKey::new(keypair.into(), "loopback-test-only").unwrap();
+    russh::server::Config {
         keys: vec![key],
         auth_rejection_time: Duration::ZERO,
         ..Default::default()
-    });
+    }
+}
+
+async fn start_ssh_server_with_config(
+    mut server: ExecServer,
+    config: russh::server::Config,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    use russh::server::Server as _;
+    let config = std::sync::Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         server.run_on_socket(config, &listener).await.unwrap();
     });
     (port, task)
+}
+
+#[tokio::test]
+async fn ssh_kex_accepts_servers_offering_only_nist_ecdh() {
+    use russh::kex::{ECDH_SHA2_NISTP256, ECDH_SHA2_NISTP384, ECDH_SHA2_NISTP521};
+    let (state, port, api) = start_api().await;
+    for kex in [ECDH_SHA2_NISTP256, ECDH_SHA2_NISTP384, ECDH_SHA2_NISTP521] {
+        let mut config = ssh_server_config();
+        config.preferred.kex = vec![kex].into();
+        let (ssh_port, server) = start_ssh_server_with_config(ExecServer::default(), config).await;
+        let target = json!({"hostname":"127.0.0.1","port":ssh_port,"username":"test","password":"test-only-password","connection_type":"ssh"});
+        let mut socket = open(&state, port, target, None).await;
+        let sid = connected(&mut socket).await;
+        state.sessions.cleanup(sid).await;
+        server.abort();
+    }
+    api.abort();
+}
+
+#[tokio::test]
+async fn ssh_kex_rejects_sha1_and_reports_the_server_offer_before_login() {
+    use russh::kex::{
+        DH_G14_SHA1, DH_G1_SHA1, EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+        EXTENSION_SUPPORT_AS_SERVER,
+    };
+    let (state, port, api) = start_api().await;
+    let mut config = ssh_server_config();
+    config.preferred.kex = vec![
+        DH_G14_SHA1,
+        DH_G1_SHA1,
+        EXTENSION_SUPPORT_AS_SERVER,
+        EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+    ]
+    .into();
+    let (ssh_port, server) = start_ssh_server_with_config(ExecServer::default(), config).await;
+    let target = json!({"hostname":"127.0.0.1","port":ssh_port,"username":"test","password":"do-not-disclose","connection_type":"ssh"});
+    let mut socket = open(&state, port, target, None).await;
+    let Message::Text(text) = next(&mut socket).await else {
+        panic!("Expected an SSH key exchange error")
+    };
+    let error: serde_json::Value =
+        serde_json::from_str(text.strip_prefix("__JSON__").unwrap()).unwrap();
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["vault_locked"], false);
+    assert_eq!(error["code"], "ssh_kex_mismatch");
+    assert_eq!(error["stage"], "negotiation");
+    assert_eq!(error["retryable"], false);
+    assert_eq!(
+        error["message"],
+        "Connection failed: No common SSH key exchange algorithm. Server offered diffie-hellman-group14-sha1, diffie-hellman-group1-sha1"
+    );
+    assert!(!text.contains("do-not-disclose"));
+    assert!(state
+        .sessions
+        .known_hosts()
+        .list()
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(state.sessions.is_empty().await);
+    assert!(matches!(next(&mut socket).await, Message::Close(_)));
+    server.abort();
+    api.abort();
 }
 
 #[tokio::test]
@@ -1083,6 +1184,8 @@ async fn http_close_releases_the_remote_ssh_connection_after_websocket_loss() {
         auth_entered: None,
         direct_channels: Default::default(),
         is_client: false,
+        behavior: "",
+        password_count: Default::default(),
     };
     let (ssh_port, server) = start_ssh_server(server_config).await;
     let target = json!({"hostname":"127.0.0.1","port":ssh_port,"username":"test","password":"test-only-password","connection_type":"ssh","keepalive_interval_secs":0});
@@ -1103,8 +1206,22 @@ async fn http_close_releases_the_remote_ssh_connection_after_websocket_loss() {
 
 #[tokio::test]
 async fn ssh_exec_reports_real_stdout_stderr_and_exit_status_without_a_shell() {
+    check_ssh_exec(ssh_server_config()).await;
+}
+
+#[tokio::test]
+async fn nist_only_exec_and_forwarding_use_the_terminal_key_exchange_policy() {
+    let mut config = ssh_server_config();
+    config.preferred.kex = vec![russh::kex::ECDH_SHA2_NISTP256].into();
+    check_ssh_exec(config).await;
+    let mut config = ssh_server_config();
+    config.preferred.kex = vec![russh::kex::ECDH_SHA2_NISTP384].into();
+    check_ssh_forwarding(config).await;
+}
+
+async fn check_ssh_exec(config: russh::server::Config) {
     let (state, _, api) = start_api().await;
-    let (port, server) = start_ssh_server(ExecServer::default()).await;
+    let (port, server) = start_ssh_server_with_config(ExecServer::default(), config).await;
     let target = json!({"hostname":"127.0.0.1","port":port,"username":"test","password":"test-only-password"});
     for (command, expected) in [("fail", 7), ("ok", 0)] {
         let result = tokio::time::timeout(
@@ -1114,7 +1231,10 @@ async fn ssh_exec_reports_real_stdout_stderr_and_exit_status_without_a_shell() {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(String::from_utf8(result.stdout).unwrap(), "Привет\n");
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            "\u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}\n"
+        );
         assert_eq!(result.stderr, b"diagnostic\n");
         assert_eq!(result.exit_status, Some(expected));
         assert_eq!(result.error.is_some(), expected != 0);
@@ -1195,7 +1315,9 @@ async fn patched_rsa_preserves_pkcs8_authentication_and_strict_host_keys() {
         key.public_key()
     );
     assert!(russh::keys::decode_secret_key(&encrypted, Some("wrong-passphrase")).is_err());
-    let (port, server) = start_ssh_server_with_key(ExecServer::default(), key).await;
+    let mut config = ssh_server_config();
+    config.keys = vec![key];
+    let (port, server) = start_ssh_server_with_config(ExecServer::default(), config).await;
     let target = json!({"hostname":"127.0.0.1","port":port,"username":"test","private_key":encrypted,"passphrase":"test-passphrase"});
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -1243,11 +1365,14 @@ async fn input_sent_during_authentication_is_preserved_until_the_shell_is_ready(
         closed: None,
         direct_channels: Default::default(),
         is_client: false,
+        behavior: "",
+        password_count: Default::default(),
     })
     .await;
     let target = json!({"hostname":"127.0.0.1","port":ssh_port,"username":"test","password":"test-only-password","connection_type":"ssh"});
     let mut socket = open(&state, port, target, None).await;
-    let input = "Привет {\"type\":\"terminate\"}".as_bytes();
+    let input =
+        "\u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} {\"type\":\"terminate\"}".as_bytes();
     socket.send(Message::Binary(input.into())).await.unwrap();
     socket
         .send(Message::Text(
@@ -1296,6 +1421,8 @@ async fn stop_and_deletion_cancel_pending_tunnels_without_stopping_other_hosts()
             closed: Some(closed.clone()),
             direct_channels: Default::default(),
             is_client: false,
+            behavior: "",
+            password_count: Default::default(),
         })
         .await;
         let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1407,9 +1534,13 @@ async fn stop_and_deletion_cancel_pending_tunnels_without_stopping_other_hosts()
 
 #[tokio::test]
 async fn local_and_socks_tunnels_forward_real_tcp_and_stop_closes_clients_and_ports() {
+    check_ssh_forwarding(ssh_server_config()).await;
+}
+
+async fn check_ssh_forwarding(config: russh::server::Config) {
     use netrix_backend::ssh::tunnels::TunnelRule;
     let (state, _, api) = start_api().await;
-    let (ssh_port, server) = start_ssh_server(ExecServer::default()).await;
+    let (ssh_port, server) = start_ssh_server_with_config(ExecServer::default(), config).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let echo_port = listener.local_addr().unwrap().port();
     let echo = tokio::spawn(async move {
@@ -1458,7 +1589,7 @@ async fn local_and_socks_tunnels_forward_real_tcp_and_stop_closes_clients_and_po
                 .unwrap();
             assert_eq!(reply[1], 0);
         }
-        let data = "tunnel Привет 🌍".as_bytes();
+        let data = "tunnel \u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} 🌍".as_bytes();
         socket.write_all(data).await.unwrap();
         let mut echoed = vec![0; data.len()];
         tokio::time::timeout(Duration::from_secs(3), socket.read_exact(&mut echoed))
@@ -1480,5 +1611,84 @@ async fn local_and_socks_tunnels_forward_real_tcp_and_stop_closes_clients_and_po
     assert!(state.sessions.tunnels().is_empty().await);
     echo.abort();
     server.abort();
+    api.abort();
+}
+
+#[tokio::test]
+async fn rejected_terminal_and_sftp_password_each_send_one_request() {
+    let (state, api_port, api) = start_api().await;
+    let fixture = ExecServer::default();
+    let counter = fixture.password_count.clone();
+    let (port, server) = start_ssh_server(fixture).await;
+    let target = json!({"hostname":"127.0.0.1","port":port,"username":"test","password":"wrong-secret","connection_type":"ssh"});
+    let mut socket = open(&state, api_port, target, None).await;
+    let Message::Text(frame) = next(&mut socket).await else {
+        panic!("Expected rejection")
+    };
+    let payload: serde_json::Value =
+        serde_json::from_str(frame.strip_prefix("__JSON__").unwrap()).unwrap();
+    // russh removes the rejected method and offers both publickey and
+    // keyboard-interactive. Neither an interactive challenge nor a retry is required.
+    assert_eq!(payload["code"], "ssh_auth_method_unsupported");
+    assert!(frame.contains("publickey"));
+    assert!(frame.contains("keyboard-interactive"));
+    assert_eq!(payload["retryable"], false);
+    assert!(!frame.contains("wrong-secret"));
+    assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let result = state
+        .sftp
+        .probe(netrix_backend::ssh::sftp::SftpProbeTarget {
+            host_id: 17,
+            hostname: "127.0.0.1".into(),
+            port,
+            username: "test".into(),
+            password: Some("wrong-secret".into()),
+            private_key: None,
+            passphrase: None,
+            connect_timeout_secs: 5,
+        })
+        .await
+        .unwrap_err();
+    assert!(result.to_string().contains("Authentication failed"));
+    assert!(result.to_string().contains("publickey"));
+    assert!(result.to_string().contains("keyboard-interactive"));
+    assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 2);
+    server.abort();
+    api.abort();
+}
+
+#[tokio::test]
+async fn ssh_denied_pty_or_shell_never_reports_connected_or_blocks_other_ports() {
+    let (state, port, api) = start_api().await;
+    for (behavior, code) in [
+        ("deny-pty", "ssh_pty_denied"),
+        ("deny-shell", "ssh_shell_denied"),
+        ("deny-shell", "ssh_shell_denied"),
+        ("early-output", ""),
+    ] {
+        let mut fixture = ExecServer::default();
+        fixture.behavior = behavior;
+        let (ssh_port, server) = start_ssh_server(fixture).await;
+        let mut socket=open(&state,port,json!({
+            "hostname":"127.0.0.1","port":ssh_port,"username":"test","password":"test-only-password","connection_type":"ssh"
+        }),None).await;
+        if code.is_empty() {
+            connected(&mut socket).await;
+            let Message::Binary(bytes) = next(&mut socket).await else {
+                panic!("Lost greeting")
+            };
+            assert_eq!(bytes.as_ref(), b"early greeting");
+        } else {
+            let Message::Text(frame) = next(&mut socket).await else {
+                panic!("Missing channel failure")
+            };
+            let result: serde_json::Value =
+                serde_json::from_str(frame.strip_prefix("__JSON__").unwrap()).unwrap();
+            assert_eq!(result["type"], "error");
+            assert_eq!(result["code"], code);
+            assert_eq!(result["retryable"], false);
+        }
+        server.abort();
+    }
     api.abort();
 }

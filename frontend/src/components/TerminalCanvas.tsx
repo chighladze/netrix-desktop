@@ -201,6 +201,7 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
     containerRef.current?.toggleAttribute("inert", showOverlay);
   }, [showOverlay]);
   const overlayExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [errorCode, setErrorCode] = useState(initialControllerSnapshot.errorCode);
   const [errorMessage, setErrorMessage] = useState<string | null>(initialControllerSnapshot.errorMessage);
   const [isVaultError, setIsVaultError] = useState(initialControllerSnapshot.isVaultError);
   const [sessionUnavailable, setSessionUnavailable] = useState(initialControllerSnapshot.sessionUnavailable);
@@ -524,6 +525,7 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
   useEffect(() => sessionController.subscribe((snapshot) => {
     setStatus(snapshot.status);
     setErrorMessage(snapshot.errorMessage);
+    setErrorCode(snapshot.errorCode);
     setIsVaultError(snapshot.isVaultError);
     setSessionUnavailable(snapshot.sessionUnavailable);
     setLatency(snapshot.latency);
@@ -1387,7 +1389,7 @@ const TerminalCanvas: React.FC<TerminalCanvasProps> = ({
           enabled={!showOverlay && !handoffPending} actionsTarget={historyActionsTarget} />
 
         {showOverlay && <ConnectionStatusPanel
-          host={host} status={status} progressStep={progressStep} errorMessage={errorMessage}
+          host={host} status={status} progressStep={progressStep} errorMessage={errorMessage} errorCode={errorCode}
           sessionUnavailable={sessionUnavailable} vaultLocked={isVaultError && !isVaultUnlocked}
           exiting={overlayExiting} closing={isClosing} onReconnect={handleReconnect}
           onEditConnection={canEditQuick ? editQuickConnection : undefined}

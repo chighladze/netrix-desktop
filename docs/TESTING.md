@@ -1,5 +1,16 @@
 # Testing
 
+## SSH compatibility
+
+Run from the Console root on Windows with Python 3.12, AsyncSSH (tested with 2.24.1) and websocket-client in an isolated environment. Use a trusted local build. Repeat with the exact backend from the extracted Portable ZIP.
+
+```powershell
+cargo test --locked --manifest-path backend-rs/Cargo.toml --test terminal_transport_tests
+python scripts/ssh-compatibility.py backend-rs/target/debug/netrix_backend.exe
+```
+
+The [SSH regression runner](../scripts/ssh-compatibility.py) opens disposable loopback endpoints and a temporary encrypted profile. Its 43 cases check success and expected failures, including stage, retry decisions, key exchange selection, server-side password counts, changed identity, PTY and shell denial and separate SFTP. The JSON report in `backend-rs/target/validation/` identifies the backend by SHA-256. See [SSH compatibility](SSH_COMPATIBILITY.md) for interpretation. The existing frontend suite includes controller and connection panel tests.
+
 ## Windows Portable transfer
 
 On a Windows x64 PC with Node 24 and WebView2, run the following against a release ZIP with a new evidence directory and an unused drive letter.

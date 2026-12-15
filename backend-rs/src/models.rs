@@ -909,6 +909,8 @@ impl MapEdgeOut {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HostCapabilityOut {
+    #[serde(flatten)]
+    pub failure: Option<crate::ssh::failure::ConnectionFailure>,
     pub host_id: i64,
     pub capability: String,
     pub status: String,
@@ -921,6 +923,7 @@ pub struct HostCapabilityOut {
 impl HostCapabilityOut {
     pub fn unknown(host_id: i64, capability: &str, can_probe: bool) -> Self {
         Self {
+            failure: None,
             host_id,
             capability: capability.into(),
             status: "unknown".into(),
@@ -933,6 +936,7 @@ impl HostCapabilityOut {
 
     pub fn unsupported(host_id: i64, capability: &str, reason: impl Into<String>) -> Self {
         Self {
+            failure: None,
             host_id,
             capability: capability.into(),
             status: "unsupported".into(),
@@ -945,6 +949,7 @@ impl HostCapabilityOut {
 
     pub fn from_row(row: HostCapabilityRow, can_probe: bool) -> Self {
         Self {
+            failure: None,
             host_id: row.host_id,
             capability: row.capability,
             status: row.status,

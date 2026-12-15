@@ -189,7 +189,10 @@ def run_suite(base, token, remote, ssh_port, reject_port, controls):
     controls["stall_auth"] = True
     before = time.monotonic()
     result = request("GET", prefix + "/list?path=.", expected=400, timeout=26)
-    assert "timed out" in result["detail"]
+    assert result["code"] == "connection_timeout", result
+    assert result["stage"] == "authentication", result
+    assert result["retryable"] is False, result
+    assert "timed out" in result["detail"].lower(), result
     assert time.monotonic() - before < 25
     controls["stall_auth"] = False
     print("PASS: stalled SSH authentication is bounded by the setup deadline", flush=True)

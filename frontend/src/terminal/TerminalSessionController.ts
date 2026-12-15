@@ -8,6 +8,7 @@ import type { Host, QuickConnectRequest } from "../types/host";
 import { isQuickConnectHost, redactHostSecrets } from "../types/host";
 import { sendTerminalInput, type TerminalSocket } from "./wire";
 import { parseConnectionInfo, type TerminalConnectionInfo } from "./connectionInfo";
+import { legacySshCode } from "./connectionPresentation";
 import { incompleteUtf8Tail, TerminalParserCheckpoint, type TerminalRendererAdapter, type TerminalViewState } from "./viewState";
 
 export type TerminalSessionStatus =
@@ -20,6 +21,7 @@ export interface TerminalSessionSnapshot {
   status: TerminalSessionStatus;
   sessionId: number | null;
   errorMessage: string | null;
+  errorCode?: string | null;
   isVaultError: boolean;
   sessionUnavailable: boolean;
   latency: number | null;
@@ -116,6 +118,7 @@ export class TerminalSessionController {
       status: config.initialStatus ?? "connecting",
       sessionId: config.initialSessionId ?? null,
       errorMessage: null,
+      errorCode: null,
       isVaultError: false,
       sessionUnavailable: false,
       latency: null,
@@ -325,6 +328,7 @@ export class TerminalSessionController {
     this.updateSnapshot({
       status: "connecting",
       errorMessage: null,
+      errorCode: null,
       isVaultError: false,
       progressStep: null,
     });
@@ -455,6 +459,7 @@ export class TerminalSessionController {
     this.updateSnapshot({
       status: "connecting",
       errorMessage: null,
+      errorCode: null,
       isVaultError: false,
       sessionUnavailable: false,
       progressStep: null,
@@ -601,19 +606,20 @@ export class TerminalSessionController {
           const errorMessage = cleanControlText(data.message, "Connection failed.");
           const isVaultError = data.vault_locked === true;
           const sessionUnavailable = data.code === "session_unavailable";
+          const errorCode = typeof data.code === "string" ? data.code : null;
+          const legacyStop = this.host.connection_type === "ssh" && !!legacySshCode(errorMessage);
+          const retryable = typeof data.retryable === "boolean" ? data.retryable : !legacyStop;
           this.updateSnapshot({
             status: "error",
             errorMessage,
+            errorCode,
             isVaultError,
             sessionUnavailable,
           });
           this.callbacks.onConnectedChange?.(false);
-          // A terminal error is final for this transport. Keeping the socket
-          // open would also keep its heartbeat alive while the UI reports an
-          // error. Vault errors need explicit user action; other failures may
-          // still follow the configured reconnect policy.
+          // The backend classifies the failed stage. Older backends only supply text.
           try { socket.close(); } catch { /* already closed */ }
-          if (!isVaultError) this.scheduleAutoReconnect(errorMessage);
+          if (!isVaultError && !sessionUnavailable && retryable) this.scheduleAutoReconnect(errorMessage);
           return;
         }
         if (type === "disconnect") {
@@ -664,6 +670,7 @@ export class TerminalSessionController {
           this.updateSnapshot({
             status: "connected",
             errorMessage: null,
+            errorCode: null,
             isVaultError: false,
             sessionUnavailable: false,
           });
@@ -704,7 +711,7 @@ export class TerminalSessionController {
     };
 
     socket.onerror = () => {
-      if (!this.isCurrent(generation)) return;
+      if (hadError || !this.isCurrent(generation)) return;
       this.clearHeartbeat();
       this.connecting = false;
       hadError = true;

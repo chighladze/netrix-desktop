@@ -76,10 +76,8 @@ pub enum SftpProbeStatus {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SftpProbeError {
-    #[error("authentication failed")]
-    AuthFailed,
-    #[error("SSH host key mismatch")]
-    HostKeyMismatch,
+    #[error(transparent)]
+    Ssh(#[from] super::failure::ConnectionFailure),
     #[error("unsupported: {0}")]
     Unsupported(String),
     #[error("connection failed: {0}")]
@@ -795,69 +793,6 @@ fn user_facing_subsystem_rejection(raw: &str) -> String {
     }
 }
 
-async fn authenticate(
-    handle: &mut client::Handle<SftpProbeHandler>,
-    username: &str,
-    password: Option<&str>,
-    private_key: Option<&str>,
-    passphrase: Option<&str>,
-) -> bool {
-    use russh::client::AuthResult;
-
-    if let Some(key_data) = private_key {
-        match try_key_auth(handle, username, key_data, passphrase).await {
-            Ok(true) => return true,
-            Ok(false) => info!("[SFTP Auth] key auth rejected for {username}, trying password"),
-            Err(error) => warn!("[SFTP Auth] key auth error for {username}: {error}"),
-        }
-    }
-
-    if let Some(password) = password {
-        match handle.authenticate_password(username, password).await {
-            Ok(AuthResult::Success) => return true,
-            Ok(_) => {}
-            Err(error) => warn!("[SFTP Auth] password auth error: {error}"),
-        }
-    }
-
-    matches!(
-        handle.authenticate_password(username, "").await,
-        Ok(AuthResult::Success)
-    )
-}
-
-async fn try_key_auth(
-    handle: &mut client::Handle<SftpProbeHandler>,
-    username: &str,
-    key_data: &str,
-    passphrase: Option<&str>,
-) -> Result<bool, String> {
-    use russh::client::AuthResult;
-    use russh::keys::PrivateKeyWithHashAlg;
-
-    let key_pair = russh::keys::decode_secret_key(key_data, passphrase)
-        .map_err(|error| format!("decode key: {error}"))?;
-    let hash = if matches!(
-        key_pair.algorithm(),
-        russh::keys::ssh_key::Algorithm::Rsa { .. }
-    ) {
-        handle
-            .best_supported_rsa_hash()
-            .await
-            .map_err(|e| format!("RSA negotiation: {e}"))?
-            .flatten()
-    } else {
-        None
-    };
-    let key = PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash);
-    let auth_result = handle
-        .authenticate_publickey(username, key)
-        .await
-        .map_err(|error| format!("key auth: {error}"))?;
-
-    Ok(matches!(auth_result, AuthResult::Success))
-}
-
 #[derive(Clone)]
 struct SftpProbeHandler {
     known_hosts: KnownHostsStore,
@@ -920,11 +855,8 @@ impl client::Handler for SftpProbeHandler {
                 );
                 true
             }
-            HostKeyResult::Mismatch { expected, got } => {
-                warn!(
-                    "[SFTP] host key mismatch for {}:{} expected {}, got {}",
-                    self.hostname, self.port, expected, got
-                );
+            HostKeyResult::Mismatch { .. } => {
+                warn!("SFTP host key mismatch. Connection rejected.");
                 false
             }
             HostKeyResult::StorageError { message } => {

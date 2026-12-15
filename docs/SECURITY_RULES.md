@@ -1,5 +1,11 @@
 # Security Rules and Review
 
+## Console beta.15 SSH setup
+
+- Share the [SSH algorithm policy](SSH_COMPATIBILITY.md) across transports. Keep existing methods first. Do not relax host verification, accept changed keys automatically or switch to legacy algorithms after a failure.
+- Filter peer algorithm names before display and bound the complete message. Never include a credential, raw key, arbitrary peer diagnostic or library dump in a connection error.
+- A failed supplied password ends that login attempt. Do not send a default empty password or silently restart login on a trust, authentication or negotiation failure. Release terminal input only after PTY and shell acceptance.
+
 ## Windows Portable
 
 The `Netrix.portable` marker beside the executable selects Portable mode. The

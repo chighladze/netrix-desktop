@@ -12,6 +12,7 @@ interface Props {
   host: HostConnectionFields;
   status: TerminalSessionStatus;
   errorMessage: string | null;
+  errorCode?: string | null;
   progressStep: string | null;
   sessionUnavailable: boolean;
   vaultLocked: boolean;
@@ -24,7 +25,7 @@ interface Props {
   onUnlock: (password: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
-export default function ConnectionStatusPanel({ host, status, errorMessage, progressStep, sessionUnavailable, vaultLocked, exiting, closing, onReady, onReconnect, onEditConnection, onClose, onUnlock }: Props) {
+export default function ConnectionStatusPanel({ host, status, errorMessage, errorCode, progressStep, sessionUnavailable, vaultLocked, exiting, closing, onReady, onReconnect, onEditConnection, onClose, onUnlock }: Props) {
   const titleId = useId(), passwordId = useId();
   const [elapsed, setElapsed] = useState(0);
   const [password, setPassword] = useState("");
@@ -35,7 +36,7 @@ export default function ConnectionStatusPanel({ host, status, errorMessage, prog
   const actionBusy = Boolean(busy || closing);
   const waiting = status === "connecting", connected = status === "connected";
   const needsUnlock = status === "error" && vaultLocked;
-  const feedback = connectionFeedback(host, status, errorMessage, needsUnlock, sessionUnavailable);
+  const feedback = connectionFeedback(host, status, errorMessage, needsUnlock, sessionUnavailable, errorCode);
   const phase = connectionPhase(progressStep);
   const target = connectionTarget(host);
   const targetKey = JSON.stringify([host.connection_type, target, host.username, host.local_cwd, host.local_args, host.serial_speed]);

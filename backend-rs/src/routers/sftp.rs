@@ -172,17 +172,16 @@ async fn probe_capability(
         Ok(SftpProbeStatus::Unsupported(reason)) => {
             save_capability(&st, host_id, "unsupported", Some(&reason)).await?
         }
-        Err(SftpProbeError::AuthFailed) => {
-            save_capability(&st, host_id, "auth_failed", Some("Authentication failed")).await?
-        }
-        Err(SftpProbeError::HostKeyMismatch) => {
-            save_capability(
+        Err(SftpProbeError::Ssh(failure)) => {
+            let mut out = save_capability(
                 &st,
                 host_id,
-                "error",
-                Some("SSH host key mismatch detected"),
+                failure.capability_status(),
+                Some(&failure.detail),
             )
-            .await?
+            .await?;
+            out.failure = Some(failure);
+            out
         }
         Err(SftpProbeError::Unsupported(reason)) => {
             save_capability(&st, host_id, "unsupported", Some(&reason)).await?
@@ -241,24 +240,15 @@ async fn list_directory(
                     .collect(),
             }))
         }
-        Err(SftpProbeError::AuthFailed) => {
-            save_capability(&st, host_id, "auth_failed", Some("Authentication failed")).await?;
-            Err(AppError::Unauthorized(
-                "SFTP authentication failed. Check credentials or unlock the vault.".into(),
-            ))
-        }
-        Err(SftpProbeError::HostKeyMismatch) => {
+        Err(SftpProbeError::Ssh(failure)) => {
             save_capability(
                 &st,
                 host_id,
-                "error",
-                Some("SSH host key mismatch detected"),
+                failure.capability_status(),
+                Some(&failure.detail),
             )
             .await?;
-            Err(AppError::Conflict(
-                "SSH host key mismatch detected. Remove the stale known-host entry and retry."
-                    .into(),
-            ))
+            Err(failure.into())
         }
         Err(SftpProbeError::Unsupported(reason)) => {
             save_capability(&st, host_id, "unsupported", Some(&reason)).await?;
@@ -315,15 +305,13 @@ async fn target_for(st: &AppState, host_id: i64) -> AppResult<SftpProbeTarget> {
 
 async fn transfer_error(st: &AppState, host_id: i64, error: SftpProbeError) -> AppError {
     let (status, reason) = match &error {
-        SftpProbeError::AuthFailed => ("auth_failed", "Authentication failed".into()),
-        SftpProbeError::HostKeyMismatch => ("error", "SSH host key mismatch detected".into()),
+        SftpProbeError::Ssh(failure) => (failure.capability_status(), failure.detail.clone()),
         SftpProbeError::Unsupported(reason) => ("unsupported", reason.clone()),
         _ => ("error", error.to_string()),
     };
     let _ = save_capability(st, host_id, status, Some(&reason)).await;
     match error {
-        SftpProbeError::AuthFailed => AppError::Unauthorized("SFTP authentication failed. Check credentials or unlock the vault.".into()),
-        SftpProbeError::HostKeyMismatch => AppError::Conflict("SSH host key mismatch detected. Verify the server identity before replacing the known-host entry.".into()),
+        SftpProbeError::Ssh(failure) => failure.into(),
         SftpProbeError::Unsupported(reason) => AppError::Conflict(reason),
         other => AppError::BadRequest(other.to_string()),
     }
