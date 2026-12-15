@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-## [0.3.0-beta.15] - candidate
+## [0.3.0-beta.15](https://github.com/chighladze/netrix-releases/releases/tag/v0.3.0-beta.15)
 
 ### Fixed
 
