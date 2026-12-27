@@ -112,7 +112,7 @@ jobs:
         with:
           name: netrix-windows-unsigned-${{ github.sha }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
           compression-level: 0
           path: |
             src-tauri/target/release/bundle/windows-installers/*/*.exe

@@ -98,7 +98,7 @@ and [Microsoft's runtime guidance](https://learn.microsoft.com/en-us/microsoft-e
 The public repository runs `.github/workflows/windows.yml` on pushes and pull
 requests. It checks the source on Windows and the frontend on Node 24.0.0/24.
 Run it manually with `build_installer` enabled to retain an unsigned installer
-artifact. It does not publish releases or require private-repository credentials.
+artifact for 7 days. It does not publish releases or require private-repository credentials.
 See [the build guide](build_instructions.md) and [source snapshot](../SOURCE_SNAPSHOT.md).
 
 ## Runtime Configuration
